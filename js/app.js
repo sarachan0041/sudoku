@@ -3,7 +3,7 @@
   'use strict';
   const S = window.Sudoku;
   const $ = (id) => document.getElementById(id);
-  const VERSION = '1.3.2';
+  const VERSION = '1.4.0';
 
   // ---------- storage ----------
   const store = {
@@ -110,7 +110,9 @@
     r.dataset.size = settings.fontSize;
     const bg = getComputedStyle(r).getPropertyValue('--bg').trim();
     $('themeColor').setAttribute('content', bg || (dark ? '#0e1118' : '#f3f5fa'));
-    $('statusBarStyle').setAttribute('content', dark ? 'black-translucent' : 'default');
+    // always draw under the status bar: with "default", iOS home-screen apps get a window that is
+    // one status-bar height too short (gap under the tab bar)
+    $('statusBarStyle').setAttribute('content', 'black-translucent');
   }
   mql.addEventListener && mql.addEventListener('change', applyAppearance);
 

@@ -80,6 +80,11 @@ svg { width: 24px; height: 24px; display: block; }
 html, body { overflow: hidden; }
 /* height comes from JS (window.innerHeight): iOS home-screen apps can size fixed/100% elements
    one status-bar height too short, leaving a gap under the tab bar */
+/* status-bar band: iOS shows white clock/battery (black-translucent), so on light themes put a
+   band of the highlight colour behind it; dark themes just use the background */
+#app::before { content: ""; position: absolute; top: 0; left: 0; right: 0; height: var(--safe-top); z-index: 15;
+  background: var(--bg); pointer-events: none; }
+:root[data-mode="light"] #app::before { background: var(--accent); }
 #app { position: fixed; top: 0; left: 0; right: 0; height: var(--app-h, 100dvh); overflow: hidden; }
 .screen { position: absolute; inset: 0; display: none; flex-direction: column;
   padding-top: var(--safe-top); background: var(--bg); }
