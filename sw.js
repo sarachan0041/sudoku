@@ -1,5 +1,5 @@
 /* Shao Sudoku – service worker: caches the whole app so it runs offline. Bump CACHE on each release. */
-const CACHE = 'shao-sudoku-v8';
+const CACHE = 'shao-sudoku-v9';
 const ASSETS = [
   './', './index.html', './styles.css', './js/sudoku.js', './js/app.js', './manifest.webmanifest',
   './icons/icon.svg', './icons/icon-192.png', './icons/icon-512.png', './icons/apple-touch-icon.png', './icons/maskable-512.png',

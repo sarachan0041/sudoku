@@ -144,7 +144,7 @@ html, body { overflow: hidden; }
 .game-layout { flex: 1; display: flex; flex-direction: column; align-items: center; min-height: 0;
   padding: 0 8px calc(8px + var(--safe-bottom)); gap: 10px; }
 .board-col, .controls-col { width: 100%; display: flex; flex-direction: column; align-items: center; }
-.board-col { --bw: min(100%, 560px, calc(100dvh - var(--safe-top) - var(--safe-bottom) - 300px)); }
+.board-col { --bw: calc(min(100%, 560px, calc(100dvh - var(--safe-top) - var(--safe-bottom) - 300px)) - var(--shrink, 0px)); }
 .game-info { width: var(--bw); display: flex; justify-content: space-between; padding: 4px 4px 8px; font-size: 13px; }
 .info-item { display: flex; flex-direction: column; gap: 1px; }
 .info-item:nth-child(2) { align-items: center; }
@@ -213,7 +213,7 @@ html, body { overflow: hidden; }
 /* wide screens: board beside controls */
 @media (min-width: 860px) and (min-aspect-ratio: 5/4) {
   .game-layout { flex-direction: row; justify-content: center; align-items: center; gap: 40px; }
-  .board-col { width: auto; --bw: min(600px, calc(100dvh - 140px)); }
+  .board-col { width: auto; --bw: calc(min(600px, calc(100dvh - 140px)) - var(--shrink, 0px)); }
   .controls-col { width: 340px; gap: 24px; }
   .numpad { grid-template-columns: repeat(3, 1fr); gap: 10px; }
   .num { background: var(--surface); box-shadow: var(--shadow); padding: 14px 0 8px; }
@@ -326,3 +326,59 @@ html, body { overflow: hidden; }
 @keyframes spin { to { transform: rotate(360deg); } }
 .toast { position: fixed; left: 50%; bottom: calc(30px + var(--safe-bottom)); transform: translateX(-50%); z-index: 50; background: var(--text); color: var(--bg);
   padding: 10px 18px; border-radius: 12px; font-size: 14px; font-weight: 600; box-shadow: var(--shadow); animation: fade .2s; max-width: 90vw; text-align: center; }
+
+/* ---------- teaching hints ---------- */
+.hint-bar { width: 100%; display: flex; gap: 10px; align-items: center; background: var(--surface); border-radius: 16px;
+  padding: 10px 10px 10px 14px; box-shadow: var(--shadow); border: 2px solid var(--accent); min-height: 74px; animation: fade .2s; }
+.hint-text { flex: 1; display: flex; flex-direction: column; gap: 2px; font-size: 13.5px; line-height: 1.35; max-height: 128px; overflow-y: auto; }
+.hint-text strong { color: var(--accent); font-size: 14px; }
+.hint-actions { display: flex; flex-direction: column; gap: 6px; align-items: stretch; flex: none; }
+.hint-next { background: var(--accent); color: #fff; font-weight: 700; font-size: 14px; padding: 9px 12px; border-radius: 12px; }
+.hint-close { color: var(--muted); font-size: 15px; padding: 4px; }
+.cell.hint-unit { background: var(--accent-soft); }
+.cell.hint-block { background: color-mix(in srgb, #ffb02e 38%, var(--cell-bg)); }
+.cell.hint-elim { background: color-mix(in srgb, var(--err) 16%, var(--cell-bg)); }
+.cell.hint-target { background: var(--accent-mid); box-shadow: inset 0 0 0 3px var(--accent); animation: hintPulse 1.4s ease-in-out infinite; }
+.cell.hint-wrong { background: var(--err-bg); box-shadow: inset 0 0 0 3px var(--err); }
+@keyframes hintPulse { 50% { box-shadow: inset 0 0 0 1px var(--accent); } }
+
+/* ---------- learn ---------- */
+.learn-intro { display: flex; flex-direction: column; gap: 6px; font-size: 14px; line-height: 1.4; }
+.learn-intro strong { font-size: 16px; }
+.lesson-card { display: flex; align-items: center; gap: 12px; text-align: left; background: var(--surface); border-radius: 18px; padding: 14px; box-shadow: var(--shadow); }
+.lesson-num { width: 36px; height: 36px; flex: none; border-radius: 50%; display: grid; place-items: center; font-weight: 800; background: var(--accent-mid); color: var(--accent); }
+.lesson-num.done { background: var(--accent); color: #fff; }
+.lesson-text { flex: 1; display: flex; flex-direction: column; gap: 2px; }
+.lesson-text small { color: var(--muted); font-size: 13px; }
+.lesson-meta { display: flex; flex-direction: column; align-items: flex-end; gap: 3px; }
+.lesson-meta small { font-size: 11px; color: var(--muted); }
+.lvl { font-style: normal; font-size: 11px; font-weight: 700; padding: 2px 8px; border-radius: 8px; background: var(--surface-2); color: var(--muted); }
+.lesson h3 { margin: 8px 0 6px; font-size: 20px; }
+.lesson p { margin: 0 0 8px; line-height: 1.45; font-size: 15px; }
+.lesson .tip { background: var(--accent-soft); padding: 10px 12px; border-radius: 12px; margin: 4px 0 0; font-size: 14px; }
+.try-head { display: flex; flex-direction: column; gap: 2px; margin-bottom: 8px; }
+.try-head .muted { font-size: 13px; }
+.try-guide { font-size: 14px; line-height: 1.4; margin-bottom: 10px; padding: 8px 10px; border-radius: 10px; background: var(--surface-2); }
+.try-guide.explain { background: var(--accent-soft); }
+.lesson-board { width: 100%; }
+.lesson-board .cell.lsel { box-shadow: inset 0 0 0 3px var(--text); }
+.lesson-pad { display: grid; grid-template-columns: repeat(9, 1fr); gap: 4px; margin-top: 10px; }
+.lesson-pad button { padding: 8px 0; border-radius: 10px; background: var(--surface-2); color: var(--accent); font-size: 22px; font-weight: 600; }
+.lesson-pad button:active { background: var(--accent-mid); }
+.try-msg { min-height: 20px; margin-top: 8px; font-size: 14px; font-weight: 600; color: var(--muted); text-align: center; }
+.try-msg.ok { color: var(--accent); }
+.try-actions { display: flex; gap: 8px; }
+.try-actions .btn { min-height: 42px; font-size: 15px; }
+
+/* ---------- after-game review ---------- */
+.review { text-align: left; display: flex; flex-direction: column; gap: 6px; margin: 2px 0 4px; }
+.review-title { font-size: 12px; font-weight: 700; text-transform: uppercase; letter-spacing: .6px; color: var(--muted); }
+.tech-chips { display: flex; flex-wrap: wrap; gap: 6px; }
+.tech-chip { display: inline-flex; align-items: center; gap: 4px; padding: 6px 10px; border-radius: 999px; background: var(--accent-soft); color: var(--text); font-size: 13px; font-weight: 600; }
+.tech-chip b { color: var(--accent); font-size: 12px; }
+.tech-chip em { font-style: normal; font-size: 10px; font-weight: 800; text-transform: uppercase; background: #ffb02e; color: #3a2600; padding: 1px 6px; border-radius: 6px; }
+.tech-chip.need { background: color-mix(in srgb, #ffb02e 25%, var(--surface)); }
+.tech-chip.adv { background: var(--surface-2); color: var(--muted); }
+.review-note { font-size: 12px; color: var(--muted); }
+.learn-item span { color: var(--accent); }
+.tab { padding: 4px 10px; }

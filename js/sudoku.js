@@ -230,6 +230,179 @@
     }
   }
 
+  // ---------- Step finder (teaching hints) ----------
+  // Techniques, easiest first. Ids are used by the app for lessons and stats.
+  const TECHS = {
+    lastFree:     { name: 'Last free cell', level: 'Beginner' },
+    hiddenSingle: { name: 'Hidden single',  level: 'Beginner' },
+    nakedSingle:  { name: 'Naked single',   level: 'Beginner' },
+    locked:       { name: 'Pointing & claiming', level: 'Intermediate' },
+    nakedPair:    { name: 'Naked pair',     level: 'Intermediate' },
+    hiddenPair:   { name: 'Hidden pair',    level: 'Intermediate' },
+  };
+  const TECH_ORDER = ['lastFree', 'hiddenSingle', 'nakedSingle', 'locked', 'nakedPair', 'hiddenPair'];
+  const BOX_NAMES = ['top-left', 'top-middle', 'top-right', 'middle-left', 'centre', 'middle-right', 'bottom-left', 'bottom-middle', 'bottom-right'];
+  // unit index u: 3k = row k, 3k+1 = column k, 3k+2 = box k
+  function unitInfo(u) {
+    const k = Math.floor(u / 3), t = u % 3;
+    if (t === 0) return { type: 'row', name: `row ${k + 1}`, cells: UNITS[u] };
+    if (t === 1) return { type: 'column', name: `column ${k + 1}`, cells: UNITS[u] };
+    return { type: 'box', name: `the ${BOX_NAMES[k]} box`, cells: UNITS[u] };
+  }
+  function baseCandidates(values) {
+    const cand = new Array(81).fill(0);
+    for (let i = 0; i < 81; i++) {
+      if (values[i]) continue;
+      let m = ALL;
+      for (const p of PEERS[i]) if (values[p]) m &= ~bit(values[p]);
+      cand[i] = m;
+    }
+    return cand;
+  }
+
+  function findSingle(values, cand) {
+    // 1. last free cell: a unit with exactly one empty cell (boxes first, they're easiest to see)
+    const unitOrder = [];
+    for (let k = 0; k < 9; k++) unitOrder.push(k * 3 + 2);
+    for (let k = 0; k < 9; k++) unitOrder.push(k * 3, k * 3 + 1);
+    for (const u of unitOrder) {
+      const empty = UNITS[u].filter((i) => !values[i]);
+      if (empty.length === 1 && popcount(cand[empty[0]]) === 1) {
+        return { tech: 'lastFree', cell: empty[0], digit: singleDigit(cand[empty[0]]), unit: u, blockers: [] };
+      }
+    }
+    // 2. hidden single (boxes first, then rows/columns)
+    for (const u of unitOrder) {
+      for (let d = 1; d <= 9; d++) {
+        const b = bit(d);
+        if (UNITS[u].some((i) => values[i] === d)) continue;
+        const spots = UNITS[u].filter((i) => !values[i] && (cand[i] & b));
+        if (spots.length !== 1) continue;
+        const cell = spots[0], blockers = new Set(), elimCells = [];
+        for (const i of UNITS[u]) {
+          if (values[i] || i === cell) continue;
+          const p = PEERS[i].find((q) => values[q] === d);
+          if (p != null) blockers.add(p); else elimCells.push(i);
+        }
+        return { tech: 'hiddenSingle', cell, digit: d, unit: u, blockers: [...blockers], elimCells };
+      }
+    }
+    // 3. naked single
+    for (let i = 0; i < 81; i++) {
+      if (values[i] || popcount(cand[i]) !== 1) continue;
+      const d = singleDigit(cand[i]), blockers = [], seen = [];
+      for (let x = 1; x <= 9; x++) {
+        if (x === d) continue;
+        const p = PEERS[i].find((q) => values[q] === x);
+        if (p != null) { blockers.push(p); seen.push(x); }
+      }
+      return { tech: 'nakedSingle', cell: i, digit: d, unit: BOX[i] * 3 + 2, blockers, seen };
+    }
+    return null;
+  }
+
+  // One elimination step; mutates cand. Returns a description or null.
+  function findElimination(values, cand) {
+    // locked candidates: pointing (box -> line)
+    for (let bx = 0; bx < 9; bx++) {
+      const box = UNITS[bx * 3 + 2];
+      for (let d = 1; d <= 9; d++) {
+        const b = bit(d);
+        const cells = box.filter((i) => !values[i] && (cand[i] & b));
+        if (cells.length < 2 || cells.length > 3) continue;
+        for (const [key, lineU] of [[ROW, (k) => k * 3], [COL, (k) => k * 3 + 1]]) {
+          const k = key[cells[0]];
+          if (!cells.every((i) => key[i] === k)) continue;
+          const u = lineU(k);
+          const removed = UNITS[u].filter((i) => BOX[i] !== bx && !values[i] && (cand[i] & b));
+          if (!removed.length) continue;
+          removed.forEach((i) => (cand[i] &= ~b));
+          return { tech: 'locked', kind: 'pointing', digit: d, from: bx * 3 + 2, to: u, cells, removed };
+        }
+      }
+    }
+    // locked candidates: claiming (line -> box)
+    for (let k = 0; k < 9; k++) {
+      for (const u of [k * 3, k * 3 + 1]) {
+        for (let d = 1; d <= 9; d++) {
+          const b = bit(d);
+          const cells = UNITS[u].filter((i) => !values[i] && (cand[i] & b));
+          if (cells.length < 2 || cells.length > 3) continue;
+          const bx = BOX[cells[0]];
+          if (!cells.every((i) => BOX[i] === bx)) continue;
+          const removed = UNITS[bx * 3 + 2].filter((i) => !UNITS[u].includes(i) && !values[i] && (cand[i] & b));
+          if (!removed.length) continue;
+          removed.forEach((i) => (cand[i] &= ~b));
+          return { tech: 'locked', kind: 'claiming', digit: d, from: u, to: bx * 3 + 2, cells, removed };
+        }
+      }
+    }
+    // naked pair
+    for (let u = 0; u < 27; u++) {
+      const empty = UNITS[u].filter((i) => !values[i]);
+      for (let a = 0; a < empty.length; a++) {
+        if (popcount(cand[empty[a]]) !== 2) continue;
+        for (let c = a + 1; c < empty.length; c++) {
+          if (cand[empty[c]] !== cand[empty[a]]) continue;
+          const m = cand[empty[a]];
+          const removed = empty.filter((i) => i !== empty[a] && i !== empty[c] && (cand[i] & m));
+          if (!removed.length) continue;
+          removed.forEach((i) => (cand[i] &= ~m));
+          return { tech: 'nakedPair', digits: digitsOf(m), unit: u, cells: [empty[a], empty[c]], removed };
+        }
+      }
+    }
+    // hidden pair
+    for (let u = 0; u < 27; u++) {
+      const where = [];
+      for (let d = 1; d <= 9; d++) where[d] = UNITS[u].filter((i) => !values[i] && (cand[i] & bit(d)));
+      for (let d1 = 1; d1 <= 9; d1++) {
+        if (where[d1].length !== 2) continue;
+        for (let d2 = d1 + 1; d2 <= 9; d2++) {
+          if (where[d2].length !== 2 || where[d1][0] !== where[d2][0] || where[d1][1] !== where[d2][1]) continue;
+          const keep = bit(d1) | bit(d2);
+          const cells = where[d1];
+          if (!cells.some((i) => cand[i] & ~keep)) continue;
+          cells.forEach((i) => (cand[i] &= keep));
+          return { tech: 'hiddenPair', digits: [d1, d2], unit: u, cells, removed: cells };
+        }
+      }
+    }
+    return null;
+  }
+
+  // Next logical placement on a board of (correct) values. Returns
+  // { tech, cell, digit, unit, blockers, elimCells, seen, pre: [eliminations] } or null if stuck.
+  function nextStep(values) {
+    const cand = baseCandidates(values);
+    const pre = [];
+    for (let guard = 0; guard < 200; guard++) {
+      const s = findSingle(values, cand);
+      if (s) {
+        s.pre = pre;
+        s.mainTech = pre.length ? pre[pre.length - 1].tech : s.tech;
+        return s;
+      }
+      const e = findElimination(values, cand);
+      if (!e) return null;
+      pre.push(e);
+    }
+    return null;
+  }
+
+  // Solve with nextStep from the start; returns { solved, counts: {tech: n}, order: [tech...] }
+  function solvePath(puzzle) {
+    const values = puzzle.slice(), counts = {}, order = [];
+    for (;;) {
+      if (values.every(Boolean)) return { solved: true, counts, order };
+      const s = nextStep(values);
+      if (!s) return { solved: false, counts, order };
+      values[s.cell] = s.digit;
+      counts[s.mainTech] = (counts[s.mainTech] || 0) + 1;
+      order.push(s.mainTech);
+    }
+  }
+
   // ---------- Generator ----------
   const DIFFICULTIES = {
     easy:    { label: 'Easy',    clues: 40, minLevel: 1, maxLevel: 1 },
@@ -267,18 +440,26 @@
     return puzzle;
   }
 
-  function generate(difficulty, seedOrRng) {
+  // opts.needTech: only accept puzzles whose logical solve path uses that technique (practice mode)
+  function generate(difficulty, seedOrRng, opts) {
     const cfg = DIFFICULTIES[difficulty] || DIFFICULTIES.medium;
     const rng = typeof seedOrRng === 'function' ? seedOrRng
       : mulberry32(seedOrRng == null ? (Math.random() * 2 ** 32) >>> 0 : seedOrRng);
+    const need = opts && opts.needTech;
     let best = null;
-    const tries = cfg.minLevel >= 3 ? 40 : 25;
+    const tries = need ? 80 : cfg.minLevel >= 3 ? 40 : 25;
     for (let t = 0; t < tries; t++) {
       const solution = fullGrid(rng);
       const puzzle = carve(solution, cfg.clues, rng);
       const gr = grade(puzzle);
       const lvl = gr.level;
-      const ok = lvl >= cfg.minLevel && lvl <= cfg.maxLevel;
+      let ok = lvl >= cfg.minLevel && lvl <= cfg.maxLevel;
+      if (ok && need) {
+        const path = solvePath(puzzle);
+        ok = path.solved && (path.counts[need] || 0) > 0;
+        // right level but missing the technique: still a better fallback than a wrong-level puzzle
+        if (!ok && (!best || best.dist > 0.5)) best = { dist: 0.5, puzzle, solution, level: lvl };
+      }
       if (ok) return { puzzle, solution, difficulty, level: lvl, clues: puzzle.filter(Boolean).length };
       // keep the closest attempt as a fallback
       const dist = lvl < cfg.minLevel ? cfg.minLevel - lvl : lvl - cfg.maxLevel;
@@ -300,7 +481,8 @@
   }
 
   const api = { mulberry32, hashString, shuffle, countSolutions, solve, grade, generate, generateDaily,
-    dailyDifficulty, DIFFICULTIES, ORDER, ROW, COL, BOX, PEERS };
+    dailyDifficulty, DIFFICULTIES, ORDER, ROW, COL, BOX, PEERS,
+    TECHS, TECH_ORDER, nextStep, solvePath, unitInfo, baseCandidates };
   if (typeof module !== 'undefined' && module.exports) module.exports = api;
   else root.Sudoku = api;
 })(typeof self !== 'undefined' ? self : this);

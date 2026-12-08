@@ -3,7 +3,7 @@
   'use strict';
   const S = window.Sudoku;
   const $ = (id) => document.getElementById(id);
-  const VERSION = '1.4.0';
+  const VERSION = '1.5.0';
 
   // ---------- storage ----------
   const store = {
@@ -37,6 +37,8 @@
   }
   const saveStats = () => store.set('ss.stats', stats);
   const saveSettings = () => store.set('ss.settings', settings);
+  let learn = store.get('ss.learn', {}); // { tech: { tried: true, practised: n } }
+  const saveLearn = () => store.set('ss.learn', learn);
 
   let game = store.get('ss.game', null);
   const saveGame = () => (game ? store.set('ss.game', game) : store.del('ss.game'));
@@ -133,6 +135,7 @@
     if (r === 'daily') renderDaily();
     if (r === 'stats') renderStats();
     if (r === 'settings') renderSettings();
+    if (r === 'learn') renderLearn();
   }
   window.addEventListener('hashchange', () => showRoute(location.hash.slice(1) || 'home'));
   document.addEventListener('click', (e) => {
@@ -143,9 +146,10 @@
   // ---------- game lifecycle ----------
   function inProgress() { return game && !game.done; }
 
-  function newGameObject(gen, daily) {
+  function newGameObject(gen, daily, practice) {
+    hintSt = null;
     return {
-      diff: gen.difficulty, daily: daily || null,
+      diff: gen.difficulty, daily: daily || null, practice: practice || null, hintTechs: {},
       puzzle: gen.puzzle, solution: gen.solution,
       values: gen.puzzle.slice(), notes: new Array(81).fill(0),
       mistakes: 0, hints: 0, elapsed: 0, history: [], done: false, won: false,
@@ -158,11 +162,11 @@
   function abandonCurrent() {
     if (!inProgress()) return;
     const g = game;
-    if (!g.daily) {
+    if (!g.daily && !g.practice) {
       const st = stats.byDiff[g.diff];
       if (st) st.streak = 0;
     }
-    stats.recent.unshift({ diff: g.diff, daily: g.daily, won: false, time: g.elapsed, mistakes: g.mistakes, at: Date.now() });
+    stats.recent.unshift({ diff: g.diff, daily: g.daily, practice: g.practice, won: false, time: g.elapsed, mistakes: g.mistakes, at: Date.now() });
     stats.recent = stats.recent.slice(0, 50);
     saveStats();
     game.done = true;
@@ -172,7 +176,7 @@
     if (!inProgress() || game.values.every((v, i) => v === game.puzzle[i])) { onYes(); return; }
     showModal(`
       <h3>Start a new game?</h3>
-      <p>Your current ${game.daily ? 'daily challenge' : label(game.diff) + ' game'} will count as a loss.</p>
+      <p>Your current ${game.daily ? 'daily challenge' : game.practice ? 'practice game' : label(game.diff) + ' game'} will ${game.practice ? 'be ended' : 'count as a loss'}.</p>
       <button class="btn btn-primary" data-act="yes">Start new game</button>
       <button class="btn btn-ghost" data-act="no">Cancel</button>`, { yes: () => { hideModal(); onYes(); }, no: hideModal });
   }
@@ -181,7 +185,7 @@
     confirmReplace(() => {
       // an untouched game is simply discarded (not counted as started or lost)
       const untouched = inProgress() && game.values.every((v, i) => v === game.puzzle[i]);
-      if (untouched && !game.daily && stats.byDiff[game.diff].started > 0) stats.byDiff[game.diff].started--;
+      if (untouched && !game.daily && !game.practice && stats.byDiff[game.diff].started > 0) stats.byDiff[game.diff].started--;
       else abandonCurrent();
       $('loading').classList.remove('hidden');
       setTimeout(() => {
@@ -266,7 +270,7 @@
   function renderGame() {
     if (!game) return;
     const g = game;
-    $('gameTitle').textContent = g.daily ? 'Daily · ' + prettyDate(g.daily) : 'Sudoku';
+    $('gameTitle').textContent = g.daily ? 'Daily · ' + prettyDate(g.daily) : g.practice ? 'Practice · ' + TECHS[g.practice].name : 'Sudoku';
     $('infoDiff').textContent = label(g.diff);
     $('infoMistakesWrap').classList.toggle('hidden', !settings.mistakeLimit);
     $('infoMistakes').textContent = `${g.mistakes}/3`;
@@ -288,12 +292,18 @@
         }
       }
     }
+    const hv = !g.done && !g.paused ? hintView() : null;
+    $('hintBar').classList.toggle('hidden', !hv);
+    document.querySelector('#screen-game .tools').classList.toggle('hidden', !!hv);
+    if (hv) { $('hintTitle').textContent = hv.title; $('hintBody').textContent = hv.body; $('hintNext').textContent = hv.next; }
+    fitHint(!!hv);
     for (let i = 0; i < 81; i++) {
       const c = cells[i], v = g.values[i];
       const cls = ['cell', 'r' + S.ROW[i], 'c' + S.COL[i]];
       if (g.puzzle[i]) cls.push('given');
       if (v && v !== g.solution[i]) cls.push('wrong');
-      if (sel >= 0 && !g.paused) {
+      if (hv) { const mk = hv.marks.get(i); if (mk) cls.push(mk); }
+      else if (sel >= 0 && !g.paused) {
         if (i === sel) cls.push('selected');
         else if (settings.highlightSame && focusDigit && v === focusDigit) cls.push('same');
         else if (settings.highlightRegion && !(settings.numberFirst && g.activeDigit) &&
@@ -355,6 +365,7 @@
   function enterDigit(i, d) {
     if (!playable() || i < 0) return;
     const g = game;
+    if (hintSt && !g.notesMode) hintSt = null; // any real move closes the hint
     if (g.notesMode) {
       if (g.values[i]) return;
       snapshot();
@@ -384,6 +395,7 @@
     const i = game.selected;
     if (i < 0 || isLocked(i)) return;
     if (!game.values[i] && !game.notes[i]) return;
+    hintSt = null;
     snapshot();
     game.values[i] = 0; game.notes[i] = 0;
     saveGame(); renderGame();
@@ -392,31 +404,141 @@
   function undo() {
     if (!playable() || !game.history.length) return;
     const h = game.history.pop();
+    hintSt = null;
     game.values = h.v; game.notes = h.n;
     saveGame(); renderGame();
   }
 
+  // ---------- teaching hints ----------
+  // hintSt: { kind: 'step' | 'wrong' | 'reveal', stage: 1|2, step?, cell, digit }
+  let hintSt = null;
+  const TECHS = S.TECHS;
+  const cap = (s) => s.charAt(0).toUpperCase() + s.slice(1);
+  const uName = (u) => S.unitInfo(u).name;
+
+  function preText(e) {
+    if (e.tech === 'locked' && e.kind === 'pointing')
+      return `In ${uName(e.from)}, the ${e.digit} can only go in cells that are all in ${uName(e.to)} (orange). So the ${e.digit} can't go anywhere else in ${uName(e.to)}.`;
+    if (e.tech === 'locked')
+      return `In ${uName(e.from)}, the ${e.digit} can only go inside ${uName(e.to)} (orange). So the ${e.digit} can't go anywhere else in that box.`;
+    if (e.tech === 'nakedPair')
+      return `The two orange cells in ${uName(e.unit)} can only be ${e.digits[0]} or ${e.digits[1]}. Those two numbers are used up there, so no other cell in ${uName(e.unit)} can be ${e.digits[0]} or ${e.digits[1]}.`;
+    return `In ${uName(e.unit)}, the ${e.digits[0]} and ${e.digits[1]} only fit in the two orange cells. So those two cells can't be any other number.`;
+  }
+  function singleText(s, short) {
+    if (short) {
+      if (s.tech === 'nakedSingle') return `Now ${s.digit} is the only number left for the blue cell.`;
+      if (s.tech === 'hiddenSingle') return `Now the blue cell is the only place in ${uName(s.unit)} for the ${s.digit}.`;
+    }
+    if (s.tech === 'lastFree') return `${cap(uName(s.unit))} has just one empty cell, and the only number it's missing is ${s.digit}.`;
+    if (s.tech === 'hiddenSingle')
+      return `Every other empty cell in ${uName(s.unit)} can't take a ${s.digit}${s.blockers.length ? `: it already sees a ${s.digit} (orange) in its row, column or box` : ''}${s.elimCells && s.elimCells.length ? (s.blockers.length ? ', or was ruled out above' : ': they were ruled out above') : ''}. So the ${s.digit} must go here.`;
+    return `This cell already sees ${s.seen.join(', ')} in its row, column and box (orange)${s.seen.length < 8 ? ', and the rest were ruled out above' : ''}. That leaves only ${s.digit}.`;
+  }
+  // texts for a step at a stage: { title, body }
+  function stepTexts(s, stage) {
+    const last = s.pre.length ? s.pre[s.pre.length - 1] : null;
+    if (stage === 1) {
+      if (last) return { title: 'Hint', body: `This one needs the "${TECHS[last.tech].name}" trick. Start by looking at ${uName(last.from != null ? last.from : last.unit)}.` };
+      if (s.tech === 'lastFree') return { title: 'Hint', body: `Look at ${uName(s.unit)}. How many empty cells are left?` };
+      if (s.tech === 'hiddenSingle') return { title: 'Hint', body: `Look at ${uName(s.unit)}. Where can the ${s.digit} go?` };
+      return { title: 'Hint', body: 'Look at the highlighted cell. Which numbers are already in its row, column and box?' };
+    }
+    const title = last ? `${TECHS[last.tech].name} → ${TECHS[s.tech].name}` : TECHS[s.tech].name;
+    return { title, body: last ? `${preText(last)} ${singleText(s, true)}` : singleText(s) };
+  }
+  // cell index -> extra class for a step at a stage
+  function stepMarks(s, stage) {
+    const m = new Map();
+    const set = (i, c) => m.set(i, c);
+    const last = s.pre.length ? s.pre[s.pre.length - 1] : null;
+    if (stage === 1) {
+      if (last) S.unitInfo(last.from != null ? last.from : last.unit).cells.forEach((i) => set(i, 'hint-unit'));
+      else if (s.tech === 'nakedSingle') {
+        for (const p of S.PEERS[s.cell]) set(p, 'hint-unit');
+        set(s.cell, 'hint-target');
+      } else S.unitInfo(s.unit).cells.forEach((i) => set(i, 'hint-unit'));
+      return m;
+    }
+    if (last) {
+      (last.from != null ? S.unitInfo(last.from).cells : S.unitInfo(last.unit).cells).forEach((i) => set(i, 'hint-unit'));
+      last.cells.forEach((i) => set(i, 'hint-block'));
+      last.removed.forEach((i) => { if (!last.cells.includes(i)) set(i, 'hint-elim'); });
+    } else if (s.tech !== 'nakedSingle') S.unitInfo(s.unit).cells.forEach((i) => set(i, 'hint-unit'));
+    else for (const p of S.PEERS[s.cell]) set(p, 'hint-unit');
+    if (!last) s.blockers.forEach((i) => set(i, 'hint-block'));
+    set(s.cell, 'hint-target');
+    return m;
+  }
+  function fitHint(on) {
+    const col = document.querySelector('#screen-game .board-col');
+    col.style.setProperty('--shrink', '0px');
+    if (!on || route !== 'game') return;
+    const lay = document.querySelector('#screen-game .game-layout');
+    const over = lay.scrollHeight - lay.clientHeight;
+    if (over > 0) col.style.setProperty('--shrink', over + 2 + 'px');
+  }
+  function correctValues(g) { return g.values.map((v, i) => (v && v === g.solution[i] ? v : 0)); }
+
   function hint() {
     if (!playable()) return;
     const g = game;
-    let i = g.selected;
-    if (i < 0 || isLocked(i)) {
-      // pick the empty cell with the fewest possibilities
-      let best = -1, bestN = 10;
-      for (let j = 0; j < 81; j++) {
-        if (isLocked(j)) continue;
-        const used = new Set(S.PEERS[j].map((p) => g.values[p]).filter((v, k) => v && v === g.solution[S.PEERS[j][k]]));
-        const n = 9 - used.size;
-        if (n < bestN) { bestN = n; best = j; }
-      }
-      i = best;
-    }
-    if (i < 0) return;
+    if (hintSt) { advanceHint(); return; }
     g.hints++;
-    g.selected = i;
+    // a wrong number on the board comes first (prefer the selected one)
+    const wrong = g.values.map((v, i) => (v && v !== g.solution[i] ? i : -1)).filter((i) => i >= 0);
+    if (wrong.length) {
+      const cell = wrong.includes(g.selected) ? g.selected : wrong[0];
+      hintSt = { kind: 'wrong', stage: 1, cell };
+    } else {
+      const step = S.nextStep(correctValues(g));
+      if (step) hintSt = { kind: 'step', stage: 1, step, cell: step.cell, digit: step.digit };
+      else {
+        // beyond the taught techniques: reveal the emptiest-choice cell
+        const cand = S.baseCandidates(correctValues(g));
+        let best = -1, bn = 10;
+        for (let i = 0; i < 81; i++) if (!g.values[i]) { let n = 0, m = cand[i]; while (m) { m &= m - 1; n++; } if (n < bn) { bn = n; best = i; } }
+        if (best < 0) return;
+        hintSt = { kind: 'reveal', stage: 2, cell: best, digit: g.solution[best] };
+      }
+    }
+    g.selected = -1;
+    saveGame(); renderGame();
+  }
+  function advanceHint() {
+    const g = game, h = hintSt;
+    if (!h) return;
+    if (h.kind === 'wrong') {
+      snapshot(); g.values[h.cell] = 0; g.notes[h.cell] = 0;
+      closeHint(); g.selected = h.cell; saveGame(); renderGame(); return;
+    }
+    if (h.stage === 1) {
+      h.stage = 2;
+      g.hintTechs = g.hintTechs || {};
+      g.hintTechs[h.step.mainTech] = (g.hintTechs[h.step.mainTech] || 0) + 1;
+      saveGame(); renderGame(); return;
+    }
+    // stage 2 -> fill it in
     const wasNotes = g.notesMode; g.notesMode = false;
-    enterDigit(i, g.solution[i]);
-    if (game === g) { g.notesMode = wasNotes; saveGame(); renderGame(); }
+    g.selected = h.cell;
+    closeHint();
+    enterDigit(h.cell, h.digit);
+    if (game === g && !g.done) { g.notesMode = wasNotes; saveGame(); renderGame(); }
+  }
+  function closeHint() { if (hintSt) { hintSt = null; if (game) renderGame(); } }
+  function hintView() {
+    const h = hintSt;
+    if (!h) return null;
+    if (h.kind === 'wrong') {
+      const m = new Map([[h.cell, 'hint-wrong']]);
+      return { marks: m, title: 'Check this one', body: `This ${game.values[h.cell]} isn't right. Clear it and look again.`, next: 'Clear it' };
+    }
+    if (h.kind === 'reveal') {
+      return { marks: new Map([[h.cell, 'hint-target']]), title: 'Advanced position',
+        body: "This spot needs a trick that isn't in the lessons yet. Here's a safe cell to fill in so you can keep going.", next: 'Fill it in' };
+    }
+    const t = stepTexts(h.step, h.stage);
+    return { marks: stepMarks(h.step, h.stage), title: t.title, body: t.body, next: h.stage === 1 ? 'Explain' : 'Fill it in' };
   }
 
   function selectCell(i) {
@@ -449,6 +571,9 @@
     if (g.daily) {
       const prev = stats.daily[g.daily];
       if (!prev || g.elapsed < prev.time) stats.daily[g.daily] = { time: g.elapsed, mistakes: g.mistakes, diff: g.diff };
+    } else if (g.practice) {
+      const L = learn[g.practice] = learn[g.practice] || {};
+      L.practised = (L.practised || 0) + 1; saveLearn();
     } else {
       rec = stats.byDiff[g.diff];
       rec.won++; rec.total += g.elapsed;
@@ -456,7 +581,7 @@
       if (rec.best == null || g.elapsed < rec.best) { pb = rec.won > 1 || rec.best != null; rec.best = g.elapsed; }
       rec.streak++; rec.bestStreak = Math.max(rec.bestStreak, rec.streak);
     }
-    stats.recent.unshift({ diff: g.diff, daily: g.daily, won: true, time: g.elapsed, mistakes: g.mistakes, at: Date.now() });
+    stats.recent.unshift({ diff: g.diff, daily: g.daily, practice: g.practice, won: true, time: g.elapsed, mistakes: g.mistakes, at: Date.now() });
     stats.recent = stats.recent.slice(0, 50);
     saveStats(); saveGame();
     sfx.win(); buzz([20, 60, 20]);
@@ -465,17 +590,18 @@
       cells.forEach((c) => { c.classList.remove('win'); c.style.animationDelay = ''; });
       showModal(`
         <div class="modal-icon"><svg><use href="#i-trophy"/></svg></div>
-        <h3>${g.daily ? 'Daily challenge solved!' : 'Well done!'}</h3>
+        <h3>${g.daily ? 'Daily challenge solved!' : g.practice ? 'Practice complete!' : 'Well done!'}</h3>
         ${pb ? '<div class="pb">New personal best!</div>' : ''}
         <div class="win-stats">
           <div><span>Difficulty</span><strong>${label(g.diff)}</strong></div>
           <div><span>Time</span><strong>${fmtTime(g.elapsed)}</strong></div>
           <div><span>Mistakes</span><strong>${g.mistakes}</strong></div>
-          <div><span>${g.daily ? 'Day streak' : 'Win streak'}</span><strong>${g.daily ? dailyStreaks().current : rec.streak}</strong></div>
+          <div><span>${g.practice ? 'Hints used' : g.daily ? 'Day streak' : 'Win streak'}</span><strong>${g.practice ? g.hints : g.daily ? dailyStreaks().current : rec.streak}</strong></div>
         </div>
-        <button class="btn btn-primary" data-act="again">${g.daily ? 'Back to calendar' : 'New game'}</button>
+        ${reviewHTML(g)}
+        <button class="btn btn-primary" data-act="again">${g.daily ? 'Back to calendar' : g.practice ? 'Practise again' : 'New game'}</button>
         <button class="btn btn-ghost" data-act="home">Home</button>`, {
-        again: () => { hideModal(); if (g.daily) go('daily'); else openDiffSheet(); },
+        again: () => { hideModal(); if (g.daily) go('daily'); else if (g.practice) startPractice(g.practice); else openDiffSheet(); },
         home: () => { hideModal(); go('home'); },
       });
     }, 900);
@@ -505,7 +631,8 @@
   function hideModal() { $('modal').classList.add('hidden'); }
   $('modal').addEventListener('click', (e) => {
     const a = e.target.closest('[data-act]');
-    if (a && modalActs[a.dataset.act]) modalActs[a.dataset.act]();
+    if (a && a.dataset.act.startsWith('lesson:')) { hideModal(); openLesson(a.dataset.act.slice(7)); }
+    else if (a && modalActs[a.dataset.act]) modalActs[a.dataset.act]();
     else if (e.target === $('modal') && !$('modal').dataset.sticky) hideModal();
   });
 
@@ -513,13 +640,14 @@
     $('diffList').innerHTML = S.ORDER.map((d) => {
       const st = stats.byDiff[d];
       return `<button class="diff-item" data-diff="${d}"><span>${label(d)}</span><small>${st.best != null ? 'Best ' + fmtTime(st.best) : ''}</small></button>`;
-    }).join('');
+    }).join('') + `<button class="diff-item learn-item" data-learn="1"><span>Practise a trick</span><small>Learn →</small></button>`;
     $('sheetBackdrop').classList.remove('hidden'); $('diffSheet').classList.remove('hidden');
   }
   function closeSheet() { $('sheetBackdrop').classList.add('hidden'); $('diffSheet').classList.add('hidden'); }
   $('sheetBackdrop').addEventListener('click', closeSheet);
   $('diffSheet').addEventListener('click', (e) => {
     if (e.target.closest('[data-close-sheet]')) { closeSheet(); return; }
+    if (e.target.closest('[data-learn]')) { closeSheet(); lessonId = null; go('learn'); return; }
     const b = e.target.closest('[data-diff]');
     if (b) { closeSheet(); startNew(b.dataset.diff); }
   });
@@ -620,6 +748,205 @@
   })();
   $('btnPlayDaily').addEventListener('click', () => startDaily(calSel));
 
+  // ---------- learn: lessons, practice, review ----------
+  const LESSONS = {
+    lastFree: {
+      intro: 'The easiest move in Sudoku.',
+      body: ['Every row, column and 3×3 box must contain each number from 1 to 9 exactly once.',
+        'So when a row, column or box has only one empty cell left, work out which number is missing. That number is the answer.'],
+      tip: 'Before anything else, scan for rows, columns and boxes that are almost full.',
+      diff: 'easy',
+    },
+    hiddenSingle: {
+      intro: 'The trick you will use most.',
+      body: ['Pick a number, say 7, and a box that has no 7 yet.',
+        'Check each empty cell in that box. If the cell already has a 7 somewhere in its row or column, the 7 can’t go there.',
+        'When only one cell is left, the 7 must go in it. It works the same way for rows and columns.'],
+      tip: 'Sweep one number at a time across all nine boxes. Start with numbers that already appear a lot.',
+      diff: 'easy',
+    },
+    nakedSingle: {
+      intro: 'Count what one cell can see.',
+      body: ['Choose an empty cell and look at its row, its column and its box together.',
+        'List every different number you see. If you count eight different numbers, the missing ninth one is the only number that fits.'],
+      tip: 'Works best on cells in crowded parts of the board.',
+      diff: 'hard',
+    },
+    locked: {
+      intro: 'Rule a number out before you can place it.',
+      body: ['Pointing: if inside a box a number can only go in cells that line up in one row (or one column), the number must sit in that row inside this box. So cross it off the rest of that row.',
+        'Claiming: the other way round. If in a row (or column) a number can only go in cells inside one box, cross it off the rest of that box.',
+        'Crossing numbers off often leaves a single option somewhere, which the easier tricks then solve.'],
+      tip: 'Use Notes to pencil in where a number can go inside a box. If the notes form a straight line, you have found one.',
+      diff: 'hard',
+    },
+    nakedPair: {
+      intro: 'Two cells, two numbers.',
+      body: ['If two cells in the same row, column or box can each only be the same two numbers, say 3 and 8, then one is the 3 and the other is the 8.',
+        'You don’t know which is which yet, but no other cell in that row, column or box can be 3 or 8. Cross them off everywhere else there.'],
+      tip: 'With Notes on, look for two cells that have exactly the same two pencil marks.',
+      diff: 'expert',
+    },
+    hiddenPair: {
+      intro: 'Two numbers that only fit in two cells.',
+      body: ['Look at where two numbers can go in a row, column or box. If 4 and 9 can only go in the same two cells, those cells must be the 4 and the 9.',
+        'So any other numbers pencilled into those two cells can be crossed off.'],
+      tip: 'Check the numbers still missing from a row, column or box and see where each one can still go.',
+      diff: 'expert',
+    },
+  };
+  let lessonId = null;
+  let lessonSt = null; // { tech, idx, ex: {values, solution, step}, sel, msg, shown, solved }
+
+  function startPractice(tech) {
+    confirmReplace(() => {
+      abandonCurrent();
+      $('loading').classList.remove('hidden');
+      setTimeout(() => {
+        let gen = null;
+        for (let t = 0; t < 4; t++) {
+          gen = S.generate(LESSONS[tech].diff, undefined, { needTech: tech });
+          if ((S.solvePath(gen.puzzle).counts[tech] || 0) > 0) break;
+        }
+        game = newGameObject(gen, null, tech);
+        saveGame();
+        $('loading').classList.add('hidden');
+        go('game'); showRoute('game');
+      }, 30);
+    });
+  }
+
+  function reviewHTML(g) {
+    const path = S.solvePath(g.puzzle);
+    const used = g.hintTechs || {};
+    const chips = S.TECH_ORDER.filter((t) => path.counts[t]).map((t) =>
+      `<button class="tech-chip ${used[t] ? 'need' : ''}" data-act="lesson:${t}">${TECHS[t].name}<b>×${path.counts[t]}</b>${used[t] ? '<em>hint</em>' : ''}</button>`).join('');
+    const extra = path.solved ? '' : '<span class="tech-chip adv">Advanced tricks</span>';
+    const needed = Object.keys(used).filter((t) => TECHS[t]);
+    return `<div class="review">
+      <span class="review-title">Tricks this puzzle used</span>
+      <div class="tech-chips">${chips}${extra}</div>
+      <span class="review-note">${needed.length ? 'Orange = you asked for a hint. Tap a trick to learn or practise it.' : 'Tap a trick to learn more or practise it.'}</span>
+    </div>`;
+  }
+
+  // find a worked example: a board position where the next logical step uses `tech`
+  const exCache = {};
+  function findExample(tech, idx) {
+    const key = tech + ':' + idx;
+    if (exCache[key]) return exCache[key];
+    for (let a = 0; a < 40; a++) {
+      const gen = S.generate(LESSONS[tech].diff, S.hashString('lesson:' + key + ':' + a), { needTech: tech });
+      const values = gen.puzzle.slice();
+      for (let n = 0; n < 81; n++) {
+        const st = S.nextStep(values);
+        if (!st) break;
+        if (st.mainTech === tech) return (exCache[key] = { values: values.slice(), solution: gen.solution, step: st });
+        values[st.cell] = st.digit;
+      }
+    }
+    return null;
+  }
+
+  function openLesson(tech) { lessonId = tech; lessonSt = null; if (route === 'learn') renderLearn(); else go('learn'); }
+
+  function miniBoard(values, marks, sel, extra) {
+    let h = '<div class="board lesson-board" id="lessonBoard">';
+    for (let i = 0; i < 81; i++) {
+      const v = values[i] || (extra && extra.cell === i ? extra.digit : 0);
+      const cls = ['cell', 'r' + S.ROW[i], 'c' + S.COL[i]];
+      if (values[i]) cls.push('given');
+      const mk = marks && marks.get(i); if (mk) cls.push(mk);
+      if (i === sel && !mk) cls.push('selected');
+      if (i === sel && mk) cls.push('lsel');
+      h += `<div class="${cls.join(' ')}" data-li="${i}">${v ? `<span class="v">${v}</span>` : ''}</div>`;
+    }
+    return h + '</div>';
+  }
+
+  function renderLearn() {
+    const body = $('learnBody');
+    $('learnBack').style.visibility = lessonId ? 'visible' : 'hidden';
+    if (!lessonId) {
+      $('learnTitle').textContent = 'Learn';
+      body.innerHTML = `<div class="learn-intro card"><strong>Get faster, one trick at a time</strong>
+        <span class="muted">These are the moves good players use. Start at the top: each one builds on the last. In any game, the Hint button now explains the trick behind the next move.</span></div>` +
+        S.TECH_ORDER.map((t, n) => {
+          const L = learn[t] || {};
+          const done = L.tried || L.practised;
+          return `<button class="lesson-card" data-lesson="${t}">
+            <span class="lesson-num ${done ? 'done' : ''}">${done ? '✓' : n + 1}</span>
+            <span class="lesson-text"><strong>${TECHS[t].name}</strong><small>${LESSONS[t].intro}</small></span>
+            <span class="lesson-meta"><em class="lvl">${TECHS[t].level}</em>${L.practised ? `<small>Practised ×${L.practised}</small>` : ''}</span>
+          </button>`;
+        }).join('');
+      return;
+    }
+    const t = lessonId, L = LESSONS[t];
+    $('learnTitle').textContent = TECHS[t].name;
+    if (!lessonSt || lessonSt.tech !== t) lessonSt = { tech: t, idx: 0, ex: null, sel: -1, msg: '', shown: false, solved: false };
+    const ls = lessonSt;
+    if (!ls.ex) ls.ex = findExample(t, ls.idx);
+    let tryHTML = '<p class="muted">Couldn’t build an example right now.</p>';
+    if (ls.ex) {
+      const st = ls.ex.step;
+      const stage = ls.shown ? 2 : 1;
+      const texts = stepTexts(st, stage);
+      const marks = stepMarks(st, stage);
+      tryHTML = `
+        <div class="try-head"><strong>Try it</strong><span class="muted">${ls.shown ? '' : 'Find the cell this trick solves, then tap its number.'}</span></div>
+        <div class="try-guide ${ls.shown ? 'explain' : ''}">${ls.shown ? `<b>${texts.title}.</b> ${texts.body}` : texts.body}</div>
+        ${miniBoard(ls.ex.values, marks, ls.sel, ls.shown ? { cell: st.cell, digit: st.digit } : null)}
+        <div class="lesson-pad">${[1, 2, 3, 4, 5, 6, 7, 8, 9].map((d) => `<button data-ld="${d}">${d}</button>`).join('')}</div>
+        <div class="try-msg ${ls.solved ? 'ok' : ''}">${ls.msg || '&nbsp;'}</div>
+        <div class="try-actions">
+          <button class="btn btn-ghost" data-lact="show">${ls.shown ? '' : 'Show me'}</button>
+          <button class="btn btn-ghost" data-lact="next">Another example</button>
+        </div>`;
+    }
+    body.innerHTML = `
+      <div class="card lesson">
+        <span class="lvl">${TECHS[t].level}</span>
+        <h3>${TECHS[t].name}</h3>
+        ${L.body.map((p) => `<p>${p}</p>`).join('')}
+        <p class="tip"><b>Tip:</b> ${L.tip}</p>
+      </div>
+      <div class="card">${tryHTML}</div>
+      <button class="btn btn-primary" data-lact="practise">Practise with a full puzzle</button>`;
+    const showBtn = body.querySelector('[data-lact="show"]');
+    if (showBtn && !showBtn.textContent) showBtn.remove();
+  }
+
+  $('learnBody').addEventListener('click', (e) => {
+    const card = e.target.closest('[data-lesson]');
+    if (card) { openLesson(card.dataset.lesson); $('learnBody').scrollTop = 0; return; }
+    const ls = lessonSt;
+    const cell = e.target.closest('[data-li]');
+    if (cell && ls && ls.ex) {
+      const i = +cell.dataset.li;
+      if (ls.ex.values[i]) return;
+      ls.sel = i; renderLearn(); return;
+    }
+    const nb = e.target.closest('[data-ld]');
+    if (nb && ls && ls.ex) {
+      const d = +nb.dataset.ld, st = ls.ex.step;
+      if (ls.sel < 0) { ls.msg = 'Tap an empty cell on the board first.'; }
+      else if (ls.sel === st.cell && d === st.digit) {
+        ls.solved = true; ls.shown = true; ls.msg = '✓ Exactly right!';
+        learn[ls.tech] = Object.assign(learn[ls.tech] || {}, { tried: true }); saveLearn();
+        sfx.unit();
+      } else if (d === ls.ex.solution[ls.sel]) ls.msg = 'That number is correct, but it isn’t the cell this trick finds. Look again!';
+      else { ls.msg = `Not quite: a ${d} can’t go there.`; sfx.wrong(); }
+      renderLearn(); return;
+    }
+    const act = e.target.closest('[data-lact]');
+    if (!act) return;
+    if (act.dataset.lact === 'show' && ls) { ls.shown = true; ls.sel = ls.ex ? ls.ex.step.cell : -1; ls.msg = ''; renderLearn(); }
+    else if (act.dataset.lact === 'next' && ls) { Object.assign(ls, { idx: ls.idx + 1, ex: null, sel: -1, msg: '', shown: false, solved: false }); renderLearn(); }
+    else if (act.dataset.lact === 'practise') startPractice(lessonId);
+  });
+  $('learnBack').addEventListener('click', () => { lessonId = null; lessonSt = null; renderLearn(); });
+
   // ---------- stats ----------
   let statsTab = 'easy';
   function renderStats() {
@@ -647,7 +974,7 @@
         <div class="stat-group"><h4>Streaks</h4>
         ${row('Current win streak', s.streak)}${row('Best win streak', s.bestStreak)}</div>`;
     }
-    const recent = stats.recent.filter((r) => (statsTab === 'daily' ? r.daily : !r.daily && r.diff === statsTab)).slice(0, 10);
+    const recent = stats.recent.filter((r) => (statsTab === 'daily' ? r.daily : !r.daily && !r.practice && r.diff === statsTab)).slice(0, 10);
     if (recent.length) {
       html += `<div class="stat-group"><h4>Recent games</h4>${recent.map((r) => {
         const d = new Date(r.at);
@@ -820,6 +1147,8 @@
   $('toolErase').addEventListener('click', erase);
   $('toolNotes').addEventListener('click', () => { if (!playable()) return; game.notesMode = !game.notesMode; saveGame(); renderGame(); });
   $('toolHint').addEventListener('click', hint);
+  $('hintNext').addEventListener('click', advanceHint);
+  $('hintClose').addEventListener('click', closeHint);
   $('btnPause').addEventListener('click', () => setPaused(!game.paused));
   $('btnResume').addEventListener('click', () => setPaused(false));
 
@@ -834,6 +1163,7 @@
     if (k === 'Backspace' || k === 'Delete' || k === '0') { e.preventDefault(); erase(); return; }
     if (k.toLowerCase() === 'n') { game.notesMode = !game.notesMode; saveGame(); renderGame(); return; }
     if (k.toLowerCase() === 'h') { hint(); return; }
+    if (k === 'Escape') { closeHint(); return; }
     if (k.toLowerCase() === 'u' || k.toLowerCase() === 'z') { undo(); return; }
     const mv = { ArrowUp: -9, ArrowDown: 9, ArrowLeft: -1, ArrowRight: 1 }[k];
     if (mv) {
