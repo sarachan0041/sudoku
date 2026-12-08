@@ -3,7 +3,7 @@
   'use strict';
   const S = window.Sudoku;
   const $ = (id) => document.getElementById(id);
-  const VERSION = '1.0.0';
+  const VERSION = '1.1.0';
 
   // ---------- storage ----------
   const store = {
@@ -236,7 +236,7 @@
     for (let d = 1; d <= 9; d++) {
       const b = document.createElement('button');
       b.className = 'num'; b.dataset.d = d;
-      b.innerHTML = `<b>${d}</b><small></small>`;
+      b.innerHTML = `<b>${d}</b>`;
       np.appendChild(b);
     }
   })();
@@ -304,16 +304,13 @@
     const cnt = counts();
     document.querySelectorAll('.num').forEach((b) => {
       const d = +b.dataset.d, left = 9 - cnt[d];
-      b.querySelector('small').textContent = left > 0 ? left : '';
       b.classList.toggle('done', left <= 0);
       b.classList.toggle('show', left <= 0 && !settings.hideCompleted);
       b.classList.toggle('active', settings.numberFirst && g.activeDigit === d);
     });
     $('toolNotes').classList.toggle('on', g.notesMode);
     $('notesPill').textContent = g.notesMode ? 'ON' : 'OFF';
-    const hintsLeft = settings.unlimitedHints ? '∞' : Math.max(0, 3 - g.hints);
-    $('hintPill').textContent = hintsLeft;
-    $('toolHint').classList.toggle('disabled', hintsLeft === 0);
+    $('hintPill').textContent = '∞';
     $('toolUndo').classList.toggle('disabled', !g.history.length);
   }
 
@@ -386,7 +383,6 @@
   function hint() {
     if (!playable()) return;
     const g = game;
-    if (!settings.unlimitedHints && g.hints >= 3) { toast('No hints left in this game'); return; }
     let i = g.selected;
     if (i < 0 || isLocked(i)) {
       // pick the empty cell with the fewest possibilities
@@ -640,7 +636,6 @@
       ['showTimer', 'Show timer'],
       ['autoRemoveNotes', 'Auto-remove notes', 'Clear notes when a number is placed'],
       ['numberFirst', 'Number-first input', 'Pick a number, then tap cells'],
-      ['unlimitedHints', 'Unlimited hints', 'Otherwise 3 per game'],
     ]],
     ['Highlights', [
       ['highlightRegion', 'Highlight row, column & box'],
