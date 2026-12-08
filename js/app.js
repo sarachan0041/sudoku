@@ -3,7 +3,7 @@
   'use strict';
   const S = window.Sudoku;
   const $ = (id) => document.getElementById(id);
-  const VERSION = '1.3.1';
+  const VERSION = '1.3.2';
 
   // ---------- storage ----------
   const store = {
