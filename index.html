@@ -22,9 +22,10 @@
     try {
       var s = JSON.parse(localStorage.getItem('ss.settings') || '{}');
       var t = s.theme || 'auto';
-      var dark = t === 'dark' || (t === 'auto' && matchMedia('(prefers-color-scheme: dark)').matches);
+      if (t === 'auto') t = matchMedia('(prefers-color-scheme: dark)').matches ? 'dark' : 'light';
       var r = document.documentElement;
-      r.dataset.theme = dark ? 'dark' : 'light';
+      r.dataset.theme = t;
+      r.dataset.mode = (t === 'dark' || t === 'ocean' || t === 'forest') ? 'dark' : 'light';
       r.dataset.accent = s.accent || 'blue';
       r.dataset.size = s.fontSize || 'm';
     } catch (e) {}

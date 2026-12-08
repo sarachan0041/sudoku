@@ -3,7 +3,7 @@
   'use strict';
   const S = window.Sudoku;
   const $ = (id) => document.getElementById(id);
-  const VERSION = '1.1.0';
+  const VERSION = '1.2.0';
 
   // ---------- storage ----------
   const store = {
@@ -88,10 +88,24 @@
 
   // ---------- appearance ----------
   const mql = window.matchMedia('(prefers-color-scheme: dark)');
+  // preview colours: [background, board, given digits], and whether the theme is dark
+  const THEMES = {
+    auto:   { label: 'Auto' },
+    light:  { label: 'Light',  pv: ['#f3f5fa', '#ffffff', '#1b2130'] },
+    dark:   { label: 'Dark',   pv: ['#0e1118', '#181c26', '#e7eaf2'], dark: true },
+    paper:  { label: 'Paper',  pv: ['#f3ede1', '#fffaf0', '#2b2418'] },
+    mint:   { label: 'Mint',   pv: ['#e8f4ee', '#fbfffd', '#15302a'] },
+    blush:  { label: 'Blush',  pv: ['#faeef2', '#fffafb', '#33202a'] },
+    ocean:  { label: 'Ocean',  pv: ['#0b1626', '#12223a', '#e3ecf8'], dark: true },
+    forest: { label: 'Forest', pv: ['#0d1712', '#14231b', '#e2efe7'], dark: true },
+  };
   function applyAppearance() {
-    const dark = settings.theme === 'dark' || (settings.theme === 'auto' && mql.matches);
+    let t = THEMES[settings.theme] ? settings.theme : 'auto';
+    if (t === 'auto') t = mql.matches ? 'dark' : 'light';
+    const dark = !!THEMES[t].dark;
     const r = document.documentElement;
-    r.dataset.theme = dark ? 'dark' : 'light';
+    r.dataset.theme = t;
+    r.dataset.mode = dark ? 'dark' : 'light';
     r.dataset.accent = settings.accent;
     r.dataset.size = settings.fontSize;
     const bg = getComputedStyle(r).getPropertyValue('--bg').trim();
@@ -654,8 +668,8 @@
   function renderSettings() {
     const accents = ['blue', 'teal', 'violet', 'rose', 'amber'];
     let html = `<div class="section-title">Appearance</div><div class="set-group">
-      <div class="set-row"><span>Theme</span>${seg('theme', [['light', 'Light'], ['dark', 'Dark'], ['auto', 'Auto']])}</div>
-      <div class="set-row"><span>Colour</span><div class="swatches">${accents.map((a) => `<button class="swatch ${settings.accent === a ? 'active' : ''}" data-accent="${a}" aria-label="${a}" style="background:${accentHex(a)}"></button>`).join('')}</div></div>
+      <div class="set-row stack"><span>Theme</span><div class="themes">${Object.entries(THEMES).map(([k, t]) => themeCard(k, t)).join('')}</div></div>
+      <div class="set-row"><span>Highlight colour</span><div class="swatches">${accents.map((a) => `<button class="swatch ${settings.accent === a ? 'active' : ''}" data-accent="${a}" aria-label="${a}" style="background:${accentHex(a)}"></button>`).join('')}</div></div>
       <div class="set-row"><span>Number size</span>${seg('fontSize', [['s', 'S'], ['m', 'M'], ['l', 'L']])}</div>
     </div>`;
     TOGGLES.forEach(([title, items]) => {
@@ -678,6 +692,19 @@
     $('settingsBody').innerHTML = html;
     updateOfflineState();
   }
+  function themeCard(key, t) {
+    const acc = accentHex(settings.accent);
+    let bg, cellsHtml;
+    if (key === 'auto') {
+      bg = 'linear-gradient(135deg, #f3f5fa 50%, #0e1118 50%)';
+      cellsHtml = [0, 1, 2, 3, 4, 5, 6, 7, 8].map((i) => `<i style="background:${i === 4 ? acc : i < 4 ? '#ffffff' : '#181c26'}"></i>`).join('');
+    } else {
+      bg = t.pv[0];
+      cellsHtml = [0, 1, 2, 3, 4, 5, 6, 7, 8].map((i) => `<i style="background:${i === 4 ? acc : i % 3 === 0 ? t.pv[2] : t.pv[1]};${i % 3 === 0 && i !== 4 ? 'opacity:.75' : ''}"></i>`).join('');
+    }
+    return `<button class="theme-card ${settings.theme === key ? 'active' : ''}" data-theme-pick="${key}">
+      <span class="pv" style="background:${bg}">${cellsHtml}</span>${t.label}</button>`;
+  }
   function accentHex(a) { return { blue: '#3d6df2', teal: '#0e9a8c', violet: '#7a5af8', rose: '#dd4479', amber: '#d9820b' }[a]; }
   function updateOfflineState() {
     const el = $('offlineState'); if (!el) return;
@@ -692,6 +719,8 @@
   $('settingsBody').addEventListener('click', (e) => {
     const sb = e.target.closest('[data-seg] button');
     if (sb) { settings[sb.parentElement.dataset.seg] = sb.dataset.v; saveSettings(); applyAppearance(); renderSettings(); return; }
+    const tp = e.target.closest('[data-theme-pick]');
+    if (tp) { settings.theme = tp.dataset.themePick; saveSettings(); applyAppearance(); renderSettings(); return; }
     const sw = e.target.closest('[data-accent]');
     if (sw) { settings.accent = sw.dataset.accent; saveSettings(); applyAppearance(); renderSettings(); return; }
     if (e.target.closest('#btnExport')) exportData();
