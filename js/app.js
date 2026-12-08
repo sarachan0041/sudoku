@@ -1,0 +1,816 @@
+/* Shao Sudoku – app UI, state, stats, settings */
+(function () {
+  'use strict';
+  const S = window.Sudoku;
+  const $ = (id) => document.getElementById(id);
+  const VERSION = '1.0.0';
+
+  // ---------- storage ----------
+  const store = {
+    get(key, fallback) { try { const v = localStorage.getItem(key); return v ? JSON.parse(v) : fallback; } catch (e) { return fallback; } },
+    set(key, val) { try { localStorage.setItem(key, JSON.stringify(val)); } catch (e) {} },
+    del(key) { try { localStorage.removeItem(key); } catch (e) {} },
+  };
+
+  const DEFAULT_SETTINGS = {
+    theme: 'auto', accent: 'blue', fontSize: 'm',
+    mistakeLimit: true, showTimer: true, highlightRegion: true, highlightSame: true, showConflicts: true,
+    autoRemoveNotes: true, hideCompleted: true, numberFirst: false, unlimitedHints: false,
+    sound: true, haptics: true,
+  };
+  let settings = Object.assign({}, DEFAULT_SETTINGS, store.get('ss.settings', {}));
+
+  function emptyDiffStats() { return { started: 0, won: 0, perfect: 0, best: null, total: 0, streak: 0, bestStreak: 0 }; }
+  function defaultStats() {
+    const byDiff = {};
+    S.ORDER.forEach((d) => (byDiff[d] = emptyDiffStats()));
+    return { byDiff, recent: [], daily: {} };
+  }
+  let stats = normalizeStats(store.get('ss.stats', null));
+  function normalizeStats(s) {
+    const base = defaultStats();
+    if (!s || typeof s !== 'object') return base;
+    S.ORDER.forEach((d) => (base.byDiff[d] = Object.assign(emptyDiffStats(), (s.byDiff || {})[d] || {})));
+    base.recent = Array.isArray(s.recent) ? s.recent.slice(0, 50) : [];
+    base.daily = s.daily && typeof s.daily === 'object' ? s.daily : {};
+    return base;
+  }
+  const saveStats = () => store.set('ss.stats', stats);
+  const saveSettings = () => store.set('ss.settings', settings);
+
+  let game = store.get('ss.game', null);
+  const saveGame = () => (game ? store.set('ss.game', game) : store.del('ss.game'));
+
+  // ---------- helpers ----------
+  const pad = (n) => String(n).padStart(2, '0');
+  function fmtTime(ms) {
+    const s = Math.floor(ms / 1000), h = Math.floor(s / 3600), m = Math.floor((s % 3600) / 60);
+    return h ? `${h}:${pad(m)}:${pad(s % 60)}` : `${pad(m)}:${pad(s % 60)}`;
+  }
+  function dateKey(d) { d = d || new Date(); return `${d.getFullYear()}-${pad(d.getMonth() + 1)}-${pad(d.getDate())}`; }
+  function parseKey(k) { const [y, m, d] = k.split('-').map(Number); return new Date(y, m - 1, d); }
+  const MONTHS = ['January','February','March','April','May','June','July','August','September','October','November','December'];
+  const MON3 = MONTHS.map((m) => m.slice(0, 3));
+  function prettyDate(k) { const d = parseKey(k); return `${MON3[d.getMonth()]} ${d.getDate()}`; }
+  const label = (d) => (S.DIFFICULTIES[d] || {}).label || d;
+
+  let toastTimer;
+  function toast(msg) {
+    const t = $('toast'); t.textContent = msg; t.classList.remove('hidden');
+    clearTimeout(toastTimer); toastTimer = setTimeout(() => t.classList.add('hidden'), 2200);
+  }
+
+  // ---------- sound & haptics ----------
+  let actx;
+  function beep(freqs, dur, type, vol) {
+    if (!settings.sound) return;
+    try {
+      actx = actx || new (window.AudioContext || window.webkitAudioContext)();
+      if (actx.state === 'suspended') actx.resume();
+      let t = actx.currentTime;
+      freqs.forEach((f) => {
+        const o = actx.createOscillator(), g = actx.createGain();
+        o.type = type || 'sine'; o.frequency.value = f;
+        g.gain.setValueAtTime(0.0001, t); g.gain.exponentialRampToValueAtTime(vol || 0.08, t + 0.01);
+        g.gain.exponentialRampToValueAtTime(0.0001, t + dur);
+        o.connect(g).connect(actx.destination); o.start(t); o.stop(t + dur + 0.02);
+        t += dur * 0.75;
+      });
+    } catch (e) {}
+  }
+  const sfx = {
+    place: () => beep([660], 0.07, 'sine', 0.05),
+    wrong: () => beep([220, 180], 0.12, 'triangle', 0.08),
+    unit: () => beep([660, 880], 0.09, 'sine', 0.06),
+    win: () => beep([523, 659, 784, 1047], 0.16, 'sine', 0.08),
+  };
+  function buzz(ms) { if (settings.haptics && navigator.vibrate) try { navigator.vibrate(ms); } catch (e) {} }
+
+  // ---------- appearance ----------
+  const mql = window.matchMedia('(prefers-color-scheme: dark)');
+  function applyAppearance() {
+    const dark = settings.theme === 'dark' || (settings.theme === 'auto' && mql.matches);
+    const r = document.documentElement;
+    r.dataset.theme = dark ? 'dark' : 'light';
+    r.dataset.accent = settings.accent;
+    r.dataset.size = settings.fontSize;
+    const bg = getComputedStyle(r).getPropertyValue('--bg').trim();
+    $('themeColor').setAttribute('content', bg || (dark ? '#0e1118' : '#f3f5fa'));
+    $('statusBarStyle').setAttribute('content', dark ? 'black-translucent' : 'default');
+  }
+  mql.addEventListener && mql.addEventListener('change', applyAppearance);
+
+  // ---------- routing ----------
+  let route = 'home', prevRoute = 'home';
+  function go(r) {
+    if (location.hash !== '#' + r) location.hash = r; else showRoute(r);
+  }
+  function showRoute(r) {
+    if (!document.getElementById('screen-' + r)) r = 'home';
+    if (r === 'game' && !game) r = 'home';
+    if (r !== route) prevRoute = route;
+    if (route === 'game' && r !== 'game') pauseTimer();
+    route = r;
+    document.querySelectorAll('.screen').forEach((s) => s.classList.toggle('active', s.id === 'screen-' + r));
+    if (r === 'home') renderHome();
+    if (r === 'game') { renderGame(); if (!game.paused) startTimer(); }
+    if (r === 'daily') renderDaily();
+    if (r === 'stats') renderStats();
+    if (r === 'settings') renderSettings();
+  }
+  window.addEventListener('hashchange', () => showRoute(location.hash.slice(1) || 'home'));
+  document.addEventListener('click', (e) => {
+    const n = e.target.closest('[data-nav]');
+    if (n) go(n.dataset.nav);
+  });
+
+  // ---------- game lifecycle ----------
+  function inProgress() { return game && !game.done; }
+
+  function newGameObject(gen, daily) {
+    return {
+      diff: gen.difficulty, daily: daily || null,
+      puzzle: gen.puzzle, solution: gen.solution,
+      values: gen.puzzle.slice(), notes: new Array(81).fill(0),
+      mistakes: 0, hints: 0, elapsed: 0, history: [], done: false, won: false,
+      selected: gen.puzzle.indexOf(0), notesMode: false, activeDigit: 0, paused: false,
+      created: Date.now(),
+    };
+  }
+
+  // record an unfinished game as a loss (streak broken)
+  function abandonCurrent() {
+    if (!inProgress()) return;
+    const g = game;
+    if (!g.daily) {
+      const st = stats.byDiff[g.diff];
+      if (st) st.streak = 0;
+    }
+    stats.recent.unshift({ diff: g.diff, daily: g.daily, won: false, time: g.elapsed, mistakes: g.mistakes, at: Date.now() });
+    stats.recent = stats.recent.slice(0, 50);
+    saveStats();
+    game.done = true;
+  }
+
+  function confirmReplace(onYes) {
+    if (!inProgress() || game.values.every((v, i) => v === game.puzzle[i])) { onYes(); return; }
+    showModal(`
+      <h3>Start a new game?</h3>
+      <p>Your current ${game.daily ? 'daily challenge' : label(game.diff) + ' game'} will count as a loss.</p>
+      <button class="btn btn-primary" data-act="yes">Start new game</button>
+      <button class="btn btn-ghost" data-act="no">Cancel</button>`, { yes: () => { hideModal(); onYes(); }, no: hideModal });
+  }
+
+  function startNew(diff) {
+    confirmReplace(() => {
+      // an untouched game is simply discarded (not counted as started or lost)
+      const untouched = inProgress() && game.values.every((v, i) => v === game.puzzle[i]);
+      if (untouched && !game.daily && stats.byDiff[game.diff].started > 0) stats.byDiff[game.diff].started--;
+      else abandonCurrent();
+      $('loading').classList.remove('hidden');
+      setTimeout(() => {
+        const gen = S.generate(diff);
+        game = newGameObject(gen, null);
+        stats.byDiff[diff].started++;
+        saveStats(); saveGame();
+        $('loading').classList.add('hidden');
+        go('game'); showRoute('game');
+      }, 30);
+    });
+  }
+
+  function startDaily(key) {
+    if (game && game.daily === key && !game.done) { go('game'); return; }
+    if (stats.daily[key]) { toast('Already solved – nice work!'); }
+    confirmReplace(() => {
+      abandonCurrent();
+      $('loading').classList.remove('hidden');
+      setTimeout(() => {
+        const gen = S.generateDaily(key);
+        game = newGameObject(gen, key);
+        saveGame();
+        $('loading').classList.add('hidden');
+        go('game'); showRoute('game');
+      }, 30);
+    });
+  }
+
+  // ---------- timer ----------
+  let timerId = null, lastTick = 0;
+  function startTimer() {
+    if (!game || game.done || game.paused) return;
+    stopInterval();
+    lastTick = Date.now();
+    timerId = setInterval(tick, 500);
+  }
+  function stopInterval() { if (timerId) { clearInterval(timerId); timerId = null; } }
+  function tick() {
+    if (!game || game.done || game.paused) return;
+    const now = Date.now(); game.elapsed += now - lastTick; lastTick = now;
+    $('infoTime').textContent = fmtTime(game.elapsed);
+    saveGame();
+  }
+  function pauseTimer() { if (timerId) tick(); stopInterval(); }
+  function setPaused(p) {
+    if (!game || game.done) return;
+    if (p) pauseTimer();
+    game.paused = p; saveGame();
+    if (!p) startTimer();
+    renderGame();
+  }
+  document.addEventListener('visibilitychange', () => {
+    if (document.hidden) { if (route === 'game' && inProgress()) { pauseTimer(); game.paused = true; saveGame(); renderGame(); } }
+  });
+
+  // ---------- board building ----------
+  const boardEl = $('board');
+  const cells = [];
+  (function buildBoard() {
+    for (let i = 0; i < 81; i++) {
+      const c = document.createElement('div');
+      c.className = `cell r${S.ROW[i]} c${S.COL[i]}`;
+      c.dataset.i = i; c.setAttribute('role', 'gridcell');
+      boardEl.appendChild(c); cells.push(c);
+    }
+    const np = $('numpad');
+    for (let d = 1; d <= 9; d++) {
+      const b = document.createElement('button');
+      b.className = 'num'; b.dataset.d = d;
+      b.innerHTML = `<b>${d}</b><small></small>`;
+      np.appendChild(b);
+    }
+  })();
+
+  function counts() {
+    const c = new Array(10).fill(0);
+    for (let i = 0; i < 81; i++) if (game.values[i] && game.values[i] === game.solution[i]) c[game.values[i]]++;
+    return c;
+  }
+
+  function renderGame() {
+    if (!game) return;
+    const g = game;
+    $('gameTitle').textContent = g.daily ? 'Daily · ' + prettyDate(g.daily) : 'Sudoku';
+    $('infoDiff').textContent = label(g.diff);
+    $('infoMistakesWrap').classList.toggle('hidden', !settings.mistakeLimit);
+    $('infoMistakes').textContent = `${g.mistakes}/3`;
+    $('infoTimeWrap').style.visibility = settings.showTimer ? 'visible' : 'hidden';
+    $('infoTime').textContent = fmtTime(g.elapsed);
+    $('btnPause').innerHTML = `<svg><use href="#i-${g.paused ? 'play' : 'pause'}"/></svg>`;
+    $('pauseCover').classList.toggle('hidden', !g.paused || g.done);
+
+    const sel = g.selected;
+    const focusDigit = settings.numberFirst && g.activeDigit ? g.activeDigit : (sel >= 0 ? g.values[sel] : 0);
+    // conflicts: wrong values and the peers that hold the same digit
+    const conflict = new Set();
+    if (settings.showConflicts) {
+      for (let i = 0; i < 81; i++) {
+        const v = g.values[i];
+        if (v && v !== g.solution[i]) {
+          conflict.add(i);
+          for (const p of S.PEERS[i]) if (g.values[p] === v) conflict.add(p);
+        }
+      }
+    }
+    for (let i = 0; i < 81; i++) {
+      const c = cells[i], v = g.values[i];
+      const cls = ['cell', 'r' + S.ROW[i], 'c' + S.COL[i]];
+      if (g.puzzle[i]) cls.push('given');
+      if (v && v !== g.solution[i]) cls.push('wrong');
+      if (sel >= 0 && !g.paused) {
+        if (i === sel) cls.push('selected');
+        else if (settings.highlightSame && focusDigit && v === focusDigit) cls.push('same');
+        else if (settings.highlightRegion && !(settings.numberFirst && g.activeDigit) &&
+          (S.ROW[i] === S.ROW[sel] || S.COL[i] === S.COL[sel] || S.BOX[i] === S.BOX[sel])) cls.push('region');
+      } else if (settings.numberFirst && g.activeDigit && settings.highlightSame && v === g.activeDigit) cls.push('same');
+      if (conflict.has(i) && i !== sel) cls.push('conflict');
+      if (conflict.has(i) && i === sel) cls.push('conflict');
+      if (c._flash) cls.push('flash');
+      if (c._pop) cls.push('pop');
+      c.className = cls.join(' ');
+      let html = '';
+      if (v) html = `<span class="v">${v}</span>`;
+      else if (g.notes[i]) {
+        html = '<div class="notes">';
+        for (let d = 1; d <= 9; d++) {
+          const on = g.notes[i] & (1 << (d - 1));
+          html += `<span class="${on && settings.highlightSame && d === focusDigit ? 'hl' : ''}">${on ? d : ''}</span>`;
+        }
+        html += '</div>';
+      }
+      if (c._html !== html) { c.innerHTML = html; c._html = html; }
+    }
+    // numpad
+    const cnt = counts();
+    document.querySelectorAll('.num').forEach((b) => {
+      const d = +b.dataset.d, left = 9 - cnt[d];
+      b.querySelector('small').textContent = left > 0 ? left : '';
+      b.classList.toggle('done', left <= 0);
+      b.classList.toggle('show', left <= 0 && !settings.hideCompleted);
+      b.classList.toggle('active', settings.numberFirst && g.activeDigit === d);
+    });
+    $('toolNotes').classList.toggle('on', g.notesMode);
+    $('notesPill').textContent = g.notesMode ? 'ON' : 'OFF';
+    const hintsLeft = settings.unlimitedHints ? '∞' : Math.max(0, 3 - g.hints);
+    $('hintPill').textContent = hintsLeft;
+    $('toolHint').classList.toggle('disabled', hintsLeft === 0);
+    $('toolUndo').classList.toggle('disabled', !g.history.length);
+  }
+
+  // ---------- game actions ----------
+  function snapshot() {
+    game.history.push({ v: game.values.slice(), n: game.notes.slice() });
+    if (game.history.length > 200) game.history.shift();
+  }
+  function playable() { return game && !game.done && !game.paused; }
+  function isLocked(i) { return game.puzzle[i] !== 0 || (game.values[i] && game.values[i] === game.solution[i]); }
+
+  function flashUnits(i) {
+    const g = game, done = [];
+    const groups = [
+      [...Array(81).keys()].filter((j) => S.ROW[j] === S.ROW[i]),
+      [...Array(81).keys()].filter((j) => S.COL[j] === S.COL[i]),
+      [...Array(81).keys()].filter((j) => S.BOX[j] === S.BOX[i]),
+    ];
+    groups.forEach((grp) => { if (grp.every((j) => g.values[j] === g.solution[j])) done.push(...grp); });
+    if (!done.length) return false;
+    done.forEach((j) => (cells[j]._flash = true));
+    setTimeout(() => { done.forEach((j) => (cells[j]._flash = false)); renderGame(); }, 650);
+    return true;
+  }
+
+  function enterDigit(i, d) {
+    if (!playable() || i < 0) return;
+    const g = game;
+    if (g.notesMode) {
+      if (g.values[i]) return;
+      snapshot();
+      g.notes[i] ^= 1 << (d - 1);
+      saveGame(); renderGame(); return;
+    }
+    if (isLocked(i)) return;
+    if (g.values[i] === d) return;
+    snapshot();
+    g.values[i] = d; g.notes[i] = 0;
+    if (d === g.solution[i]) {
+      if (settings.autoRemoveNotes) for (const p of S.PEERS[i]) g.notes[p] &= ~(1 << (d - 1));
+      cells[i]._pop = true; setTimeout(() => (cells[i]._pop = false), 250);
+      if (flashUnits(i)) sfx.unit(); else sfx.place();
+      buzz(8);
+      if (g.values.every((v, j) => v === g.solution[j])) { saveGame(); renderGame(); win(); return; }
+    } else {
+      g.mistakes++;
+      sfx.wrong(); buzz([30, 40, 30]);
+      if (settings.mistakeLimit && g.mistakes >= 3) { saveGame(); renderGame(); gameOver(); return; }
+    }
+    saveGame(); renderGame();
+  }
+
+  function erase() {
+    if (!playable()) return;
+    const i = game.selected;
+    if (i < 0 || isLocked(i)) return;
+    if (!game.values[i] && !game.notes[i]) return;
+    snapshot();
+    game.values[i] = 0; game.notes[i] = 0;
+    saveGame(); renderGame();
+  }
+
+  function undo() {
+    if (!playable() || !game.history.length) return;
+    const h = game.history.pop();
+    game.values = h.v; game.notes = h.n;
+    saveGame(); renderGame();
+  }
+
+  function hint() {
+    if (!playable()) return;
+    const g = game;
+    if (!settings.unlimitedHints && g.hints >= 3) { toast('No hints left in this game'); return; }
+    let i = g.selected;
+    if (i < 0 || isLocked(i)) {
+      // pick the empty cell with the fewest possibilities
+      let best = -1, bestN = 10;
+      for (let j = 0; j < 81; j++) {
+        if (isLocked(j)) continue;
+        const used = new Set(S.PEERS[j].map((p) => g.values[p]).filter((v, k) => v && v === g.solution[S.PEERS[j][k]]));
+        const n = 9 - used.size;
+        if (n < bestN) { bestN = n; best = j; }
+      }
+      i = best;
+    }
+    if (i < 0) return;
+    g.hints++;
+    g.selected = i;
+    const wasNotes = g.notesMode; g.notesMode = false;
+    enterDigit(i, g.solution[i]);
+    if (game === g) { g.notesMode = wasNotes; saveGame(); renderGame(); }
+  }
+
+  function selectCell(i) {
+    if (!game || game.done) return;
+    if (game.paused) return;
+    if (settings.numberFirst && game.activeDigit) {
+      game.selected = i;
+      if (game.notesMode || !isLocked(i)) enterDigit(i, game.activeDigit);
+      else renderGame();
+      saveGame(); return;
+    }
+    game.selected = i; saveGame(); renderGame();
+  }
+
+  function numpadPress(d) {
+    if (!playable()) return;
+    if (settings.numberFirst) {
+      game.activeDigit = game.activeDigit === d ? 0 : d;
+      saveGame(); renderGame(); return;
+    }
+    enterDigit(game.selected, d);
+  }
+
+  // ---------- results ----------
+  function win() {
+    const g = game;
+    pauseTimer();
+    g.done = true; g.won = true; g.paused = false;
+    let pb = false, rec = null;
+    if (g.daily) {
+      const prev = stats.daily[g.daily];
+      if (!prev || g.elapsed < prev.time) stats.daily[g.daily] = { time: g.elapsed, mistakes: g.mistakes, diff: g.diff };
+    } else {
+      rec = stats.byDiff[g.diff];
+      rec.won++; rec.total += g.elapsed;
+      if (g.mistakes === 0) rec.perfect++;
+      if (rec.best == null || g.elapsed < rec.best) { pb = rec.won > 1 || rec.best != null; rec.best = g.elapsed; }
+      rec.streak++; rec.bestStreak = Math.max(rec.bestStreak, rec.streak);
+    }
+    stats.recent.unshift({ diff: g.diff, daily: g.daily, won: true, time: g.elapsed, mistakes: g.mistakes, at: Date.now() });
+    stats.recent = stats.recent.slice(0, 50);
+    saveStats(); saveGame();
+    sfx.win(); buzz([20, 60, 20]);
+    cells.forEach((c, i) => { c.style.animationDelay = (S.ROW[i] + S.COL[i]) * 35 + 'ms'; c.classList.add('win'); });
+    setTimeout(() => {
+      cells.forEach((c) => { c.classList.remove('win'); c.style.animationDelay = ''; });
+      showModal(`
+        <div class="modal-icon"><svg><use href="#i-trophy"/></svg></div>
+        <h3>${g.daily ? 'Daily challenge solved!' : 'Well done!'}</h3>
+        ${pb ? '<div class="pb">New personal best!</div>' : ''}
+        <div class="win-stats">
+          <div><span>Difficulty</span><strong>${label(g.diff)}</strong></div>
+          <div><span>Time</span><strong>${fmtTime(g.elapsed)}</strong></div>
+          <div><span>Mistakes</span><strong>${g.mistakes}</strong></div>
+          <div><span>${g.daily ? 'Day streak' : 'Win streak'}</span><strong>${g.daily ? dailyStreaks().current : rec.streak}</strong></div>
+        </div>
+        <button class="btn btn-primary" data-act="again">${g.daily ? 'Back to calendar' : 'New game'}</button>
+        <button class="btn btn-ghost" data-act="home">Home</button>`, {
+        again: () => { hideModal(); if (g.daily) go('daily'); else openDiffSheet(); },
+        home: () => { hideModal(); go('home'); },
+      });
+    }, 900);
+  }
+
+  function gameOver() {
+    pauseTimer();
+    showModal(`
+      <div class="modal-icon bad"><svg><use href="#i-erase"/></svg></div>
+      <h3>Game over</h3>
+      <p>You made 3 mistakes.</p>
+      <button class="btn btn-primary" data-act="second">Second chance</button>
+      <button class="btn btn-secondary" data-act="new">New game</button>
+      <button class="btn btn-ghost" data-act="home">Home</button>`, {
+      second: () => { hideModal(); game.mistakes = 2; saveGame(); renderGame(); startTimer(); },
+      new: () => { hideModal(); const d = game.daily; abandonCurrent(); saveGame(); if (d) go('daily'); else openDiffSheet(); },
+      home: () => { hideModal(); abandonCurrent(); saveGame(); go('home'); },
+    }, true);
+  }
+
+  // ---------- modal & sheet ----------
+  let modalActs = {};
+  function showModal(html, acts, sticky) {
+    $('modalCard').innerHTML = html; modalActs = acts || {};
+    $('modal').classList.remove('hidden'); $('modal').dataset.sticky = sticky ? '1' : '';
+  }
+  function hideModal() { $('modal').classList.add('hidden'); }
+  $('modal').addEventListener('click', (e) => {
+    const a = e.target.closest('[data-act]');
+    if (a && modalActs[a.dataset.act]) modalActs[a.dataset.act]();
+    else if (e.target === $('modal') && !$('modal').dataset.sticky) hideModal();
+  });
+
+  function openDiffSheet() {
+    $('diffList').innerHTML = S.ORDER.map((d) => {
+      const st = stats.byDiff[d];
+      return `<button class="diff-item" data-diff="${d}"><span>${label(d)}</span><small>${st.best != null ? 'Best ' + fmtTime(st.best) : ''}</small></button>`;
+    }).join('');
+    $('sheetBackdrop').classList.remove('hidden'); $('diffSheet').classList.remove('hidden');
+  }
+  function closeSheet() { $('sheetBackdrop').classList.add('hidden'); $('diffSheet').classList.add('hidden'); }
+  $('sheetBackdrop').addEventListener('click', closeSheet);
+  $('diffSheet').addEventListener('click', (e) => {
+    if (e.target.closest('[data-close-sheet]')) { closeSheet(); return; }
+    const b = e.target.closest('[data-diff]');
+    if (b) { closeSheet(); startNew(b.dataset.diff); }
+  });
+
+  // ---------- home ----------
+  function renderHome() {
+    const today = dateKey();
+    $('homeDailyDate').textContent = prettyDate(today);
+    const solved = stats.daily[today];
+    $('homeDailySub').textContent = solved ? `Solved in ${fmtTime(solved.time)} ✓` : `${label(S.dailyDifficulty(today))} · tap to play`;
+    $('homeDailyBadge').innerHTML = `<svg><use href="#i-${solved ? 'check' : 'calendar'}"/></svg>`;
+    const won = S.ORDER.reduce((a, d) => a + stats.byDiff[d].won, 0) + Object.keys(stats.daily).length;
+    $('homeWon').textContent = won;
+    $('homeStreak').textContent = Math.max(0, ...S.ORDER.map((d) => stats.byDiff[d].streak));
+    $('homeDailyStreak').textContent = dailyStreaks().current;
+    if (!$('homeHero').firstChild) {
+      const digits = S.shuffle([1, 2, 3, 4, 5, 6, 7, 8, 9], Math.random);
+      const shown = new Set(S.shuffle([0, 1, 2, 3, 4, 5, 6, 7, 8], Math.random).slice(0, 5));
+      const acc = [...shown][0];
+      $('homeHero').innerHTML = '<div class="mini">' + digits.map((d, i) =>
+        `<span class="${i === acc ? 'a' : i % 2 ? 'g' : ''}">${shown.has(i) ? d : ''}</span>`).join('') + '</div>';
+    }
+    const cont = $('btnContinue');
+    if (inProgress()) {
+      cont.classList.remove('hidden');
+      $('continueInfo').textContent = `${game.daily ? 'Daily ' + prettyDate(game.daily) + ' · ' : ''}${label(game.diff)} · ${fmtTime(game.elapsed)}`;
+    } else cont.classList.add('hidden');
+  }
+  $('btnContinue').addEventListener('click', () => go('game'));
+  $('btnNewGame').addEventListener('click', openDiffSheet);
+  $('homeDaily').addEventListener('click', () => startDaily(dateKey()));
+
+  // ---------- daily ----------
+  let calMonth = (() => { const d = new Date(); return new Date(d.getFullYear(), d.getMonth(), 1); })();
+  let calSel = dateKey();
+  function dailyStreaks() {
+    const keys = Object.keys(stats.daily).sort();
+    let best = 0, run = 0, prev = null;
+    keys.forEach((k) => {
+      const d = parseKey(k);
+      run = prev && Math.round((d - prev) / 864e5) === 1 ? run + 1 : 1;
+      best = Math.max(best, run); prev = d;
+    });
+    // current: count back from today (or yesterday if today not yet solved)
+    let cur = 0; const d = new Date(); d.setHours(0, 0, 0, 0);
+    if (!stats.daily[dateKey(d)]) d.setDate(d.getDate() - 1);
+    while (stats.daily[dateKey(d)]) { cur++; d.setDate(d.getDate() - 1); }
+    return { current: cur, best, total: keys.length };
+  }
+  function renderDaily() {
+    const y = calMonth.getFullYear(), m = calMonth.getMonth();
+    const today = new Date(); today.setHours(0, 0, 0, 0);
+    const days = new Date(y, m + 1, 0).getDate();
+    const first = new Date(y, m, 1).getDay();
+    let html = '', done = 0, avail = 0;
+    for (let i = 0; i < first; i++) html += '<span></span>';
+    for (let d = 1; d <= days; d++) {
+      const dt = new Date(y, m, d), k = dateKey(dt);
+      const fut = dt > today, isDone = !!stats.daily[k];
+      if (!fut) avail++; if (isDone) done++;
+      const cls = ['day', fut ? 'future' : '', +dt === +today ? 'today' : '', isDone ? 'done' : '', k === calSel ? 'sel' : ''].join(' ');
+      html += `<button class="${cls}" data-day="${k}">${d}</button>`;
+    }
+    $('calGrid').innerHTML = html;
+    $('calTitle').textContent = `${MONTHS[m]} ${y}`;
+    $('calCount').textContent = `${done}/${avail} solved`;
+    const nextMonth = new Date(y, m + 1, 1);
+    $('calNext').style.visibility = nextMonth > today ? 'hidden' : 'visible';
+    const st = dailyStreaks();
+    $('dailyStreak').textContent = st.current; $('dailyBestStreak').textContent = st.best; $('dailyTotal').textContent = st.total;
+    const s = stats.daily[calSel];
+    const isCur = game && game.daily === calSel && !game.done;
+    $('btnPlayDaily').textContent = s ? `Solved · ${fmtTime(s.time)} · Play again` : isCur ? `Continue ${prettyDate(calSel)}` : `Play ${prettyDate(calSel)} · ${label(S.dailyDifficulty(calSel))}`;
+  }
+  $('calGrid').addEventListener('click', (e) => { const b = e.target.closest('[data-day]'); if (b) { calSel = b.dataset.day; renderDaily(); } });
+  $('calPrev').addEventListener('click', () => { calMonth = new Date(calMonth.getFullYear(), calMonth.getMonth() - 1, 1); renderDaily(); });
+  $('calNext').addEventListener('click', () => { calMonth = new Date(calMonth.getFullYear(), calMonth.getMonth() + 1, 1); renderDaily(); });
+  $('btnPlayDaily').addEventListener('click', () => startDaily(calSel));
+
+  // ---------- stats ----------
+  let statsTab = 'easy';
+  function renderStats() {
+    const tabs = [...S.ORDER, 'daily'];
+    $('statsChips').innerHTML = tabs.map((t) => `<button class="chip ${t === statsTab ? 'active' : ''}" data-tab="${t}">${t === 'daily' ? 'Daily' : label(t)}</button>`).join('');
+    const row = (k, v) => `<div class="stat-row"><span>${k}</span><strong>${v}</strong></div>`;
+    let html = '';
+    if (statsTab === 'daily') {
+      const st = dailyStreaks();
+      const times = Object.values(stats.daily).map((x) => x.time);
+      html += `<div class="stat-group"><h4>Daily challenges</h4>
+        ${row('Completed', st.total)}
+        ${row('Current streak', st.current + (st.current === 1 ? ' day' : ' days'))}
+        ${row('Best streak', st.best + (st.best === 1 ? ' day' : ' days'))}
+        ${row('Best time', times.length ? fmtTime(Math.min(...times)) : '–')}
+        ${row('Average time', times.length ? fmtTime(times.reduce((a, b) => a + b, 0) / times.length) : '–')}
+      </div>`;
+    } else {
+      const s = stats.byDiff[statsTab];
+      const rate = s.started ? Math.round((s.won / s.started) * 100) + '%' : '–';
+      html += `<div class="stat-group"><h4>Games</h4>
+        ${row('Games started', s.started)}${row('Games won', s.won)}${row('Win rate', rate)}${row('Wins with no mistakes', s.perfect)}</div>
+        <div class="stat-group"><h4>Time</h4>
+        ${row('Best time', s.best != null ? fmtTime(s.best) : '–')}${row('Average time', s.won ? fmtTime(s.total / s.won) : '–')}</div>
+        <div class="stat-group"><h4>Streaks</h4>
+        ${row('Current win streak', s.streak)}${row('Best win streak', s.bestStreak)}</div>`;
+    }
+    const recent = stats.recent.filter((r) => (statsTab === 'daily' ? r.daily : !r.daily && r.diff === statsTab)).slice(0, 10);
+    if (recent.length) {
+      html += `<div class="stat-group"><h4>Recent games</h4>${recent.map((r) => {
+        const d = new Date(r.at);
+        return `<div class="recent-item"><span>${r.daily ? prettyDate(r.daily) : MON3[d.getMonth()] + ' ' + d.getDate()} · ${fmtTime(r.time)} · ${r.mistakes} mistake${r.mistakes === 1 ? '' : 's'}</span>
+          <span class="badge ${r.won ? 'win' : 'loss'}">${r.won ? 'WON' : 'LOST'}</span></div>`;
+      }).join('')}</div>`;
+    }
+    if (statsTab !== 'daily') html += `<button class="btn btn-ghost" id="resetLevel">Reset ${label(statsTab)} statistics</button>`;
+    $('statsBody').innerHTML = html;
+    const rl = $('resetLevel');
+    if (rl) rl.addEventListener('click', () => showModal(`<h3>Reset ${label(statsTab)} stats?</h3><p>This can't be undone.</p>
+      <button class="btn btn-danger" data-act="yes">Reset</button><button class="btn btn-ghost" data-act="no">Cancel</button>`, {
+      yes: () => { stats.byDiff[statsTab] = emptyDiffStats(); stats.recent = stats.recent.filter((r) => r.daily || r.diff !== statsTab); saveStats(); hideModal(); renderStats(); toast('Statistics reset'); },
+      no: hideModal,
+    }));
+  }
+  $('statsChips').addEventListener('click', (e) => { const c = e.target.closest('[data-tab]'); if (c) { statsTab = c.dataset.tab; renderStats(); } });
+
+  // ---------- settings ----------
+  const TOGGLES = [
+    ['Gameplay', [
+      ['mistakeLimit', 'Mistake limit', 'Game ends after 3 mistakes'],
+      ['showTimer', 'Show timer'],
+      ['autoRemoveNotes', 'Auto-remove notes', 'Clear notes when a number is placed'],
+      ['numberFirst', 'Number-first input', 'Pick a number, then tap cells'],
+      ['unlimitedHints', 'Unlimited hints', 'Otherwise 3 per game'],
+    ]],
+    ['Highlights', [
+      ['highlightRegion', 'Highlight row, column & box'],
+      ['highlightSame', 'Highlight identical numbers'],
+      ['showConflicts', 'Highlight conflicts'],
+      ['hideCompleted', 'Hide used-up numbers'],
+    ]],
+    ['Feedback', [
+      ['sound', 'Sound effects'],
+      ['haptics', 'Vibration', 'Android only – iPhone does not allow it in web apps'],
+    ]],
+  ];
+  function seg(key, opts) {
+    return `<div class="seg" data-seg="${key}">${opts.map(([v, l]) => `<button data-v="${v}" class="${settings[key] === v ? 'active' : ''}">${l}</button>`).join('')}</div>`;
+  }
+  function renderSettings() {
+    const accents = ['blue', 'teal', 'violet', 'rose', 'amber'];
+    let html = `<div class="section-title">Appearance</div><div class="set-group">
+      <div class="set-row"><span>Theme</span>${seg('theme', [['light', 'Light'], ['dark', 'Dark'], ['auto', 'Auto']])}</div>
+      <div class="set-row"><span>Colour</span><div class="swatches">${accents.map((a) => `<button class="swatch ${settings.accent === a ? 'active' : ''}" data-accent="${a}" aria-label="${a}" style="background:${accentHex(a)}"></button>`).join('')}</div></div>
+      <div class="set-row"><span>Number size</span>${seg('fontSize', [['s', 'S'], ['m', 'M'], ['l', 'L']])}</div>
+    </div>`;
+    TOGGLES.forEach(([title, items]) => {
+      html += `<div class="section-title">${title}</div><div class="set-group">`;
+      items.forEach(([k, l, sub]) => {
+        html += `<label class="set-row"><span class="lbl">${l}${sub ? `<small>${sub}</small>` : ''}</span>
+          <span class="switch"><input type="checkbox" data-toggle="${k}" ${settings[k] ? 'checked' : ''}><span></span></span></label>`;
+      });
+      html += '</div>';
+    });
+    html += `<div class="section-title">Your data</div><div class="set-group">
+      <button class="set-row btn-row" id="btnExport">Export stats &amp; progress</button>
+      <button class="set-row btn-row" id="btnImport">Import from file</button>
+      <button class="set-row btn-row danger" id="btnResetAll">Reset all statistics</button>
+    </div>
+    <p class="muted" style="font-size:13px;margin:0 4px;line-height:1.45">Everything is stored on this device only, with no ads, no tracking and no account.
+    To move your stats to another device, export here and import there.</p>
+    <p class="muted" style="font-size:12px;text-align:center;margin:8px 0 0">Shao Sudoku v${VERSION} · <span id="offlineState">checking offline mode…</span></p>
+    <input type="file" id="importFile" accept="application/json,.json" class="hidden">`;
+    $('settingsBody').innerHTML = html;
+    updateOfflineState();
+  }
+  function accentHex(a) { return { blue: '#3d6df2', teal: '#0e9a8c', violet: '#7a5af8', rose: '#dd4479', amber: '#d9820b' }[a]; }
+  function updateOfflineState() {
+    const el = $('offlineState'); if (!el) return;
+    if (!('serviceWorker' in navigator)) { el.textContent = 'offline mode not supported here'; return; }
+    navigator.serviceWorker.getRegistration().then((r) => { el.textContent = r && r.active ? 'ready to play offline ✓' : 'offline mode setting up…'; })
+      .catch(() => (el.textContent = 'offline mode unavailable'));
+  }
+  $('settingsBody').addEventListener('change', (e) => {
+    const t = e.target.closest('[data-toggle]');
+    if (t) { settings[t.dataset.toggle] = t.checked; if (t.dataset.toggle === 'numberFirst' && game) game.activeDigit = 0; saveSettings(); }
+  });
+  $('settingsBody').addEventListener('click', (e) => {
+    const sb = e.target.closest('[data-seg] button');
+    if (sb) { settings[sb.parentElement.dataset.seg] = sb.dataset.v; saveSettings(); applyAppearance(); renderSettings(); return; }
+    const sw = e.target.closest('[data-accent]');
+    if (sw) { settings.accent = sw.dataset.accent; saveSettings(); applyAppearance(); renderSettings(); return; }
+    if (e.target.closest('#btnExport')) exportData();
+    else if (e.target.closest('#btnImport')) $('importFile').click();
+    else if (e.target.closest('#btnResetAll')) showModal(`<h3>Reset all statistics?</h3><p>Every level and all daily challenge results will be cleared.</p>
+      <button class="btn btn-danger" data-act="yes">Reset everything</button><button class="btn btn-ghost" data-act="no">Cancel</button>`, {
+      yes: () => { stats = defaultStats(); saveStats(); hideModal(); toast('All statistics reset'); }, no: hideModal });
+  });
+  $('settingsBody').addEventListener('change', (e) => { if (e.target.id === 'importFile' && e.target.files[0]) importData(e.target.files[0]); });
+  $('settingsBack').addEventListener('click', () => go(prevRoute && prevRoute !== 'settings' ? prevRoute : 'home'));
+
+  function exportData() {
+    const data = { app: 'shao-sudoku', version: VERSION, exported: new Date().toISOString(), stats, settings, game };
+    const text = JSON.stringify(data);
+    const name = `shao-sudoku-${dateKey()}.json`;
+    const file = new File([text], name, { type: 'application/json' });
+    if (navigator.canShare && navigator.canShare({ files: [file] })) {
+      navigator.share({ files: [file], title: 'Shao Sudoku backup' }).catch(() => {});
+      return;
+    }
+    const a = document.createElement('a');
+    a.href = URL.createObjectURL(file); a.download = name;
+    document.body.appendChild(a); a.click(); a.remove();
+    setTimeout(() => URL.revokeObjectURL(a.href), 2000);
+    toast('Backup saved');
+  }
+  function importData(file) {
+    const r = new FileReader();
+    r.onload = () => {
+      try {
+        const data = JSON.parse(r.result);
+        if (data.app !== 'shao-sudoku' || !data.stats) throw new Error('bad');
+        showModal(`<h3>Import this backup?</h3><p>From ${new Date(data.exported).toLocaleString()}. Your stats on this device will be merged with it, keeping the better result for each level.</p>
+          <button class="btn btn-primary" data-act="yes">Import</button><button class="btn btn-ghost" data-act="no">Cancel</button>`, {
+          yes: () => { mergeStats(normalizeStats(data.stats)); hideModal(); toast('Backup imported'); renderSettings(); },
+          no: hideModal });
+      } catch (e) { toast("That file isn't a Shao Sudoku backup"); }
+    };
+    r.readAsText(file);
+  }
+  function mergeStats(inc) {
+    S.ORDER.forEach((d) => {
+      const a = stats.byDiff[d], b = inc.byDiff[d];
+      a.started += b.started; a.won += b.won; a.perfect += b.perfect; a.total += b.total;
+      a.best = a.best == null ? b.best : b.best == null ? a.best : Math.min(a.best, b.best);
+      a.bestStreak = Math.max(a.bestStreak, b.bestStreak); a.streak = Math.max(a.streak, b.streak);
+    });
+    Object.entries(inc.daily).forEach(([k, v]) => { if (!stats.daily[k] || v.time < stats.daily[k].time) stats.daily[k] = v; });
+    const seen = new Set(stats.recent.map((r) => r.at + ':' + r.time));
+    stats.recent = stats.recent.concat(inc.recent.filter((r) => !seen.has(r.at + ':' + r.time))).sort((x, y) => y.at - x.at).slice(0, 50);
+    saveStats();
+  }
+
+  // ---------- input wiring ----------
+  boardEl.addEventListener('pointerdown', (e) => {
+    const c = e.target.closest('.cell'); if (!c) return;
+    e.preventDefault(); selectCell(+c.dataset.i);
+  });
+  $('numpad').addEventListener('click', (e) => { const b = e.target.closest('.num'); if (b) numpadPress(+b.dataset.d); });
+  $('toolUndo').addEventListener('click', undo);
+  $('toolErase').addEventListener('click', erase);
+  $('toolNotes').addEventListener('click', () => { if (!playable()) return; game.notesMode = !game.notesMode; saveGame(); renderGame(); });
+  $('toolHint').addEventListener('click', hint);
+  $('btnPause').addEventListener('click', () => setPaused(!game.paused));
+  $('btnResume').addEventListener('click', () => setPaused(false));
+
+  document.addEventListener('keydown', (e) => {
+    if (route !== 'game' || !game || !$('modal').classList.contains('hidden')) return;
+    const k = e.key;
+    if ((e.ctrlKey || e.metaKey) && k.toLowerCase() === 'z') { e.preventDefault(); undo(); return; }
+    if (e.ctrlKey || e.metaKey || e.altKey) return;
+    if (k === ' ' || k.toLowerCase() === 'p') { e.preventDefault(); setPaused(!game.paused); return; }
+    if (!playable()) return;
+    if (/^[1-9]$/.test(k)) { e.preventDefault(); if (settings.numberFirst) { game.activeDigit = +k; } enterDigit(game.selected, +k); return; }
+    if (k === 'Backspace' || k === 'Delete' || k === '0') { e.preventDefault(); erase(); return; }
+    if (k.toLowerCase() === 'n') { game.notesMode = !game.notesMode; saveGame(); renderGame(); return; }
+    if (k.toLowerCase() === 'h') { hint(); return; }
+    if (k.toLowerCase() === 'u' || k.toLowerCase() === 'z') { undo(); return; }
+    const mv = { ArrowUp: -9, ArrowDown: 9, ArrowLeft: -1, ArrowRight: 1 }[k];
+    if (mv) {
+      e.preventDefault();
+      let i = game.selected < 0 ? 40 : game.selected;
+      const r = S.ROW[i], c = S.COL[i];
+      if (mv === -9) i = ((r + 8) % 9) * 9 + c; else if (mv === 9) i = ((r + 1) % 9) * 9 + c;
+      else if (mv === -1) i = r * 9 + (c + 8) % 9; else i = r * 9 + (c + 1) % 9;
+      game.selected = i; saveGame(); renderGame();
+    }
+  });
+  // stop iOS double-tap zoom & pinch
+  document.addEventListener('gesturestart', (e) => e.preventDefault());
+  let lastTouch = 0;
+  document.addEventListener('touchend', (e) => { const n = Date.now(); if (n - lastTouch < 300) e.preventDefault(); lastTouch = n; }, { passive: false });
+
+  // ---------- boot ----------
+  if (game) {
+    if (!Array.isArray(game.values) || game.values.length !== 81) game = null;
+    else { if (!game.done) game.paused = true; saveGame(); }
+  }
+  applyAppearance();
+  showRoute(location.hash.slice(1) || 'home');
+
+  if ('serviceWorker' in navigator && location.protocol !== 'file:') {
+    window.addEventListener('load', () => {
+      navigator.serviceWorker.register('sw.js').then((reg) => {
+        reg.addEventListener('updatefound', () => {
+          const nw = reg.installing;
+          nw && nw.addEventListener('statechange', () => {
+            if (nw.state === 'installed' && navigator.serviceWorker.controller) toast('Update ready – reopen the app to use it');
+          });
+        });
+      }).catch(() => {});
+    });
+  }
+
+  // test hook
+  window.__shao = { get game() { return game; }, get stats() { return stats; }, enterDigit, selectCell };
+})();
