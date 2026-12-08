@@ -78,7 +78,9 @@ svg { width: 24px; height: 24px; display: block; }
 .muted { color: var(--muted); }
 
 html, body { overflow: hidden; }
-#app { position: fixed; inset: 0; overflow: hidden; }
+/* height comes from JS (window.innerHeight): iOS home-screen apps can size fixed/100% elements
+   one status-bar height too short, leaving a gap under the tab bar */
+#app { position: fixed; top: 0; left: 0; right: 0; height: var(--app-h, 100dvh); overflow: hidden; }
 .screen { position: absolute; inset: 0; display: none; flex-direction: column;
   padding-top: var(--safe-top); background: var(--bg); }
 .screen.active { display: flex; animation: fade .18s ease; }
@@ -114,7 +116,7 @@ html, body { overflow: hidden; }
 .btn:active { transform: scale(.98); }
 
 /* home */
-.home-main { flex: 1; display: flex; flex-direction: column; justify-content: space-between; padding: 16px 20px 20px; max-width: 520px; width: 100%; margin: 0 auto; }
+.home-main { flex: 1; min-height: 0; overflow: hidden; display: flex; flex-direction: column; justify-content: space-between; padding: 16px 20px 20px; max-width: 520px; width: 100%; margin: 0 auto; }
 .daily-card { display: flex; align-items: center; justify-content: space-between; text-align: left; padding: 22px;
   border-radius: 22px; background: linear-gradient(135deg, var(--accent), color-mix(in srgb, var(--accent) 60%, #000)); color: #fff; box-shadow: var(--shadow); }
 .daily-card .muted { color: rgba(255,255,255,.85); }
@@ -125,7 +127,7 @@ html, body { overflow: hidden; }
 .daily-card-badge svg { width: 28px; height: 28px; }
 .home-actions { display: flex; flex-direction: column; gap: 12px; }
 .home-summary { display: grid; grid-template-columns: repeat(3, 1fr); gap: 10px; margin-top: 14px; }
-.home-hero { flex: 1; display: grid; place-items: center; min-height: 0; }
+.home-hero { flex: 1 1 0; display: grid; place-items: center; min-height: 0; overflow: hidden; }
 .home-hero .mini { width: min(56vw, 230px, 30dvh); aspect-ratio: 1; display: grid; grid-template-columns: repeat(3, 1fr); gap: 6px; opacity: .9; }
 .home-hero .mini span { border-radius: 10px; background: var(--surface); box-shadow: var(--shadow); display: grid; place-items: center;
   font-size: min(8vw, 34px, 4.5dvh); font-weight: 600; color: var(--accent); }

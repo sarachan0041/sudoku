@@ -29,6 +29,13 @@
       r.dataset.accent = s.accent || 'blue';
       r.dataset.size = s.fontSize || 'm';
     } catch (e) {}
+    // real visible height (fixes the gap under the tab bar in iPhone home-screen apps)
+    function setH() { document.documentElement.style.setProperty('--app-h', window.innerHeight + 'px'); }
+    setH();
+    window.addEventListener('resize', setH);
+    window.addEventListener('orientationchange', function () { setTimeout(setH, 300); });
+    window.addEventListener('pageshow', setH);
+    if (window.visualViewport) visualViewport.addEventListener('resize', setH);
   })();
 </script>
 </head>

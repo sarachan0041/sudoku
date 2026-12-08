@@ -3,7 +3,7 @@
   'use strict';
   const S = window.Sudoku;
   const $ = (id) => document.getElementById(id);
-  const VERSION = '1.3.0';
+  const VERSION = '1.3.1';
 
   // ---------- storage ----------
   const store = {
@@ -709,6 +709,7 @@
     <p class="muted" style="font-size:13px;margin:0 4px;line-height:1.45">Everything is stored on this device only, with no ads, no tracking and no account.
     To move your stats to another device, export here and import there.</p>
     <p class="muted" style="font-size:12px;text-align:center;margin:8px 0 0">Shao Sudoku v${VERSION} · <span id="offlineState">checking offline mode…</span></p>
+    <p class="muted" style="font-size:10px;text-align:center;margin:2px 0 0;opacity:.6">${screenInfo()}</p>
     <input type="file" id="importFile" accept="application/json,.json" class="hidden">`;
     $('settingsBody').innerHTML = html;
     updateOfflineState();
@@ -727,6 +728,18 @@
       <span class="pv" style="background:${bg}">${cellsHtml}</span>${t.label}</button>`;
   }
   function accentHex(a) { return { blue: '#3d6df2', teal: '#0e9a8c', violet: '#7a5af8', rose: '#dd4479', amber: '#d9820b' }[a]; }
+  // small diagnostics line (helps debug layout on a specific phone)
+  function screenInfo() {
+    const probe = document.createElement('div');
+    probe.style.cssText = 'position:fixed;visibility:hidden;padding-top:env(safe-area-inset-top);padding-bottom:env(safe-area-inset-bottom)';
+    document.body.appendChild(probe);
+    const ps = getComputedStyle(probe), st = parseFloat(ps.paddingTop) || 0, sb = parseFloat(ps.paddingBottom) || 0;
+    probe.remove();
+    const app = document.getElementById('app').getBoundingClientRect();
+    return `scr ${screen.height} · win ${window.innerHeight} · app ${Math.round(app.height)} · ` +
+      `safe ${st}/${sb}` +
+      (navigator.standalone ? ' · home-screen' : '');
+  }
   function updateOfflineState() {
     const el = $('offlineState'); if (!el) return;
     if (!('serviceWorker' in navigator)) { el.textContent = 'offline mode not supported here'; return; }
