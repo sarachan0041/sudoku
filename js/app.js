@@ -3,7 +3,7 @@
   'use strict';
   const S = window.Sudoku;
   const $ = (id) => document.getElementById(id);
-  const VERSION = '1.2.1';
+  const VERSION = '1.3.0';
 
   // ---------- storage ----------
   const store = {
@@ -583,9 +583,8 @@
     }
     $('calGrid').innerHTML = html;
     $('calTitle').textContent = `${MONTHS[m]} ${y}`;
-    $('calCount').textContent = `${done}/${avail} solved`;
-    const nextMonth = new Date(y, m + 1, 1);
-    $('calNext').style.visibility = nextMonth > today ? 'hidden' : 'visible';
+    $('calCount').textContent = avail ? `${done}/${avail} solved` : 'Coming soon';
+    $('calNext').style.visibility = monthOffset(calMonth) >= 12 ? 'hidden' : 'visible';
     const st = dailyStreaks();
     $('dailyStreak').textContent = st.current; $('dailyBestStreak').textContent = st.best; $('dailyTotal').textContent = st.total;
     const s = stats.daily[calSel];
@@ -593,8 +592,30 @@
     $('btnPlayDaily').textContent = s ? `Solved · ${fmtTime(s.time)} · Play again` : isCur ? `Continue ${prettyDate(calSel)}` : `Play ${prettyDate(calSel)} · ${label(S.dailyDifficulty(calSel))}`;
   }
   $('calGrid').addEventListener('click', (e) => { const b = e.target.closest('[data-day]'); if (b) { calSel = b.dataset.day; renderDaily(); } });
-  $('calPrev').addEventListener('click', () => { calMonth = new Date(calMonth.getFullYear(), calMonth.getMonth() - 1, 1); renderDaily(); });
-  $('calNext').addEventListener('click', () => { calMonth = new Date(calMonth.getFullYear(), calMonth.getMonth() + 1, 1); renderDaily(); });
+  // months between now and d (positive = future)
+  function monthOffset(d) { const n = new Date(); return (d.getFullYear() - n.getFullYear()) * 12 + d.getMonth() - n.getMonth(); }
+  function shiftMonth(delta) {
+    const next = new Date(calMonth.getFullYear(), calMonth.getMonth() + delta, 1);
+    if (monthOffset(next) > 12) return;
+    calMonth = next;
+    renderDaily();
+    const g = $('calGrid');
+    g.classList.remove('slide-l', 'slide-r'); void g.offsetWidth;
+    g.classList.add(delta > 0 ? 'slide-l' : 'slide-r');
+  }
+  $('calPrev').addEventListener('click', () => shiftMonth(-1));
+  $('calNext').addEventListener('click', () => shiftMonth(1));
+  // swipe left/right on the calendar to change month
+  (function () {
+    const card = $('calGrid').closest('.card');
+    let sx = 0, sy = 0, tracking = false;
+    card.addEventListener('touchstart', (e) => { const t = e.touches[0]; sx = t.clientX; sy = t.clientY; tracking = true; }, { passive: true });
+    card.addEventListener('touchend', (e) => {
+      if (!tracking) return; tracking = false;
+      const t = e.changedTouches[0], dx = t.clientX - sx, dy = t.clientY - sy;
+      if (Math.abs(dx) > 50 && Math.abs(dx) > Math.abs(dy) * 1.5) shiftMonth(dx < 0 ? 1 : -1);
+    }, { passive: true });
+  })();
   $('btnPlayDaily').addEventListener('click', () => startDaily(calSel));
 
   // ---------- stats ----------
@@ -809,10 +830,13 @@
       game.selected = i; saveGame(); renderGame();
     }
   });
+  // no scrolling or bouncing on the game screen (sheets/modals excluded)
+  document.addEventListener('touchmove', (e) => {
+    if (route === 'game' && !e.target.closest('.sheet, .modal')) e.preventDefault();
+  }, { passive: false });
   // stop iOS double-tap zoom & pinch
   document.addEventListener('gesturestart', (e) => e.preventDefault());
-  let lastTouch = 0;
-  document.addEventListener('touchend', (e) => { const n = Date.now(); if (n - lastTouch < 300) e.preventDefault(); lastTouch = n; }, { passive: false });
+  // (double-tap zoom is disabled with CSS touch-action, which doesn't swallow quick taps)
 
   // ---------- boot ----------
   if (game) {

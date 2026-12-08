@@ -71,7 +71,7 @@
 
 * { box-sizing: border-box; -webkit-tap-highlight-color: transparent; }
 html, body { margin: 0; height: 100%; background: var(--bg); color: var(--text); font-family: var(--font); }
-body { overscroll-behavior: none; -webkit-user-select: none; user-select: none; -webkit-touch-callout: none; }
+body { overscroll-behavior: none; touch-action: manipulation; -webkit-user-select: none; user-select: none; -webkit-touch-callout: none; }
 button { font: inherit; color: inherit; background: none; border: 0; cursor: pointer; padding: 0; touch-action: manipulation; }
 svg { width: 24px; height: 24px; display: block; }
 .hidden { display: none !important; }
@@ -133,6 +133,7 @@ html, body { overflow: hidden; }
 .home-hero .mini span.a { background: var(--accent); color: #fff; }
 
 /* game */
+#screen-game { overflow: hidden; touch-action: none; overscroll-behavior: none; }
 .game-layout { flex: 1; display: flex; flex-direction: column; align-items: center; min-height: 0;
   padding: 0 8px calc(8px + var(--safe-bottom)); gap: 10px; }
 .board-col, .controls-col { width: 100%; display: flex; flex-direction: column; align-items: center; }
@@ -224,6 +225,10 @@ html, body { overflow: hidden; }
 .cal-title { display: flex; flex-direction: column; align-items: center; font-size: 17px; }
 .cal-title span { font-size: 13px; }
 .cal-grid { display: grid; grid-template-columns: repeat(7, 1fr); gap: 4px; text-align: center; }
+#calGrid.slide-l { animation: calL .22s ease; }
+#calGrid.slide-r { animation: calR .22s ease; }
+@keyframes calL { from { transform: translateX(30px); opacity: 0; } to { transform: none; opacity: 1; } }
+@keyframes calR { from { transform: translateX(-30px); opacity: 0; } to { transform: none; opacity: 1; } }
 .cal-dow { color: var(--muted); font-size: 12px; font-weight: 700; margin: 8px 0 4px; }
 .day { aspect-ratio: 1; border-radius: 50%; display: grid; place-items: center; font-weight: 600; font-size: 15px; position: relative; }
 .day.future { color: var(--line); pointer-events: none; }
