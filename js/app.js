@@ -3,7 +3,7 @@
   'use strict';
   const S = window.Sudoku;
   const $ = (id) => document.getElementById(id);
-  const VERSION = '1.7.0';
+  const VERSION = '1.7.1';
 
   // ---------- storage ----------
   const store = {
@@ -728,6 +728,21 @@
   });
 
   // ---------- home ----------
+  // [lesson id or null, tip] – one shown per day on the home screen
+  const TIPS = [
+    ['lastFree', 'Start with rows, columns or boxes that have only one empty square. The missing number is the easiest find on the board.'],
+    ['hiddenSingle', 'Pick a number and scan one box. If only one square in that box can take it, that is where it goes.'],
+    [null, 'Look for the number already placed most often. Its last few spots are usually the quickest to find.'],
+    ['nakedSingle', 'Check a crowded square: if 8 different numbers already see it, the 9th must go there.'],
+    [null, 'Stuck? Move on to a different number or box instead of staring at one spot.'],
+    ['locked', 'If a number in a box can only sit in one row, cross it off the rest of that row outside the box.'],
+    [null, 'On harder puzzles, turn on notes and write the options in squares that only have two or three.'],
+    ['nakedPair', 'Two squares in a row that can only be the same two numbers lock them in. Remove those numbers from the rest of the row.'],
+    [null, 'Daily challenges are worth 1.5× points, and everyone gets the same puzzle, so compare times with friends.'],
+    ['hiddenPair', 'If two numbers can only go in the same two squares of a box, those squares can hold nothing else.'],
+    [null, 'Each mistake costs 10% of the base points. When unsure, use a note instead of guessing.'],
+    [null, 'Hints explain the trick step by step. Read the reason, then try spotting the same trick yourself next time.'],
+  ];
   function renderHome() {
     const today = dateKey();
     $('homeDailyDate').textContent = prettyDate(today);
@@ -746,13 +761,10 @@
     $('rankNext').textContent = rk.next ? `${fmtNum(rk.next.at - stats.points.total)} points to ${rk.next.name}` : 'Top rank reached!';
     $('homeStreak').textContent = Math.max(0, ...S.ORDER.map((d) => stats.byDiff[d].streak));
     $('homeDailyStreak').textContent = dailyStreaks().current;
-    if (!$('homeHero').firstChild) {
-      const digits = S.shuffle([1, 2, 3, 4, 5, 6, 7, 8, 9], Math.random);
-      const shown = new Set(S.shuffle([0, 1, 2, 3, 4, 5, 6, 7, 8], Math.random).slice(0, 5));
-      const acc = [...shown][0];
-      $('homeHero').innerHTML = '<div class="mini">' + digits.map((d, i) =>
-        `<span class="${i === acc ? 'a' : i % 2 ? 'g' : ''}">${shown.has(i) ? d : ''}</span>`).join('') + '</div>';
-    }
+    const tip = TIPS[Math.floor(Date.now() / 864e5 - new Date().getTimezoneOffset() / 1440) % TIPS.length];
+    $('tipText').textContent = tip[1];
+    $('tipLink').textContent = tip[0] ? 'Learn this trick ›' : 'Open lessons ›';
+    $('homeTip').dataset.tech = tip[0] || '';
     const cont = $('btnContinue');
     if (inProgress()) {
       cont.classList.remove('hidden');
@@ -787,6 +799,7 @@
     if (cur) cur.scrollIntoView({ block: 'center' });
   }
   $('btnNewGame').addEventListener('click', openDiffSheet);
+  $('homeTip').addEventListener('click', () => { const t = $('homeTip').dataset.tech; if (t) openLesson(t); else { lessonId = null; go('learn'); } });
   $('homeDaily').addEventListener('click', () => startDaily(dateKey()));
 
   // ---------- daily ----------
