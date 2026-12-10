@@ -3,7 +3,7 @@
   'use strict';
   const S = window.Sudoku;
   const $ = (id) => document.getElementById(id);
-  const VERSION = '1.7.3';
+  const VERSION = '1.7.4';
 
   // ---------- storage ----------
   const store = {
@@ -1070,7 +1070,6 @@
   $('learnBack').addEventListener('click', () => { lessonId = null; lessonSt = null; renderLearn(); });
 
   // ---------- share score card ----------
-  const APP_URL = 'https://sarachan0041.github.io/sudoku/';
   function cssVar(n) { return getComputedStyle(document.documentElement).getPropertyValue(n).trim(); }
   function scoreCardCanvas(entry) {
     const W = 1080, c = document.createElement('canvas'); c.width = W; c.height = W;
@@ -1111,15 +1110,15 @@
     }
     x.fillStyle = text; x.font = F(700, 38);
     x.fillText(entry ? `Rank: ${RANK_LOOK[rk.idx].icon} ${rk.name} · ${fmtNum(stats.points.total)} pts` : `${stats.points.log.length} puzzles scored`, W / 2, 880);
-    x.fillStyle = muted; x.font = F(500, 30); x.fillText(APP_URL.replace('https://', ''), W / 2, 950);
+    x.fillStyle = muted; x.font = F(500, 30); x.fillText('Free · No ads · Works offline', W / 2, 950);
     return c;
   }
   function shareText(entry) {
     const rk = rankOf(stats.points.total);
-    if (!entry) return `My Shao Sudoku rank: ${rk.name} with ${fmtNum(stats.points.total)} points 🧩\nPlay free, no ads: ${APP_URL}`;
+    if (!entry) return `My Shao Sudoku rank: ${rk.name} with ${fmtNum(stats.points.total)} points 🧩`;
     return `Shao Sudoku 🧩 ${entry.daily ? `Daily ${prettyDate(entry.daily)} (${label(entry.diff)})` : label(entry.diff)}\n` +
-      `⏱ ${fmtTime(entry.time)} · ❌ ${entry.mistakes} · 💡 ${entry.hints || 0}\n⭐ ${fmtNum(entry.pts)} points · Rank: ${rk.name}\n` +
-      (entry.daily ? 'Same puzzle for everyone today, can you beat my time?\n' : '') + APP_URL;
+      `⏱ ${fmtTime(entry.time)} · ❌ ${entry.mistakes} · 💡 ${entry.hints || 0}\n⭐ ${fmtNum(entry.pts)} points · Rank: ${rk.name}` +
+      (entry.daily ? '\nSame puzzle for everyone today, can you beat my time?' : '');
   }
   function shareScore(entry) {
     const text = shareText(entry);
