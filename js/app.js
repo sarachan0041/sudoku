@@ -3,7 +3,7 @@
   'use strict';
   const S = window.Sudoku;
   const $ = (id) => document.getElementById(id);
-  const VERSION = '1.7.4';
+  const VERSION = '1.7.5';
 
   // ---------- storage ----------
   const store = {
@@ -1110,7 +1110,6 @@
     }
     x.fillStyle = text; x.font = F(700, 38);
     x.fillText(entry ? `Rank: ${RANK_LOOK[rk.idx].icon} ${rk.name} · ${fmtNum(stats.points.total)} pts` : `${stats.points.log.length} puzzles scored`, W / 2, 880);
-    x.fillStyle = muted; x.font = F(500, 30); x.fillText('Free · No ads · Works offline', W / 2, 950);
     return c;
   }
   function shareText(entry) {
