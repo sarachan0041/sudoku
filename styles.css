@@ -459,3 +459,6 @@ html, body { overflow: hidden; }
 .tip-body b { color: var(--accent); font-size: 13px; font-weight: 600; }
 @container (max-height: 118px) { #tipText { -webkit-line-clamp: 2; } }
 @container (max-height: 84px) { .tip-card { display: none; } }
+
+.file-hidden { position: absolute; left: -9999px; width: 1px; height: 1px; opacity: 0; }
+.set-row.btn-row { cursor: pointer; }

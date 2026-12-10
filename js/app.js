@@ -3,7 +3,7 @@
   'use strict';
   const S = window.Sudoku;
   const $ = (id) => document.getElementById(id);
-  const VERSION = '1.7.2';
+  const VERSION = '1.7.3';
 
   // ---------- storage ----------
   const store = {
@@ -1270,14 +1270,14 @@
     });
     html += `<div class="section-title">Your data</div><div class="set-group">
       <button class="set-row btn-row" id="btnExport">Export stats &amp; progress</button>
-      <button class="set-row btn-row" id="btnImport">Import from file</button>
+      <label class="set-row btn-row" id="btnImport" for="importFile">Import from file</label>
       <button class="set-row btn-row danger" id="btnResetAll">Reset all statistics</button>
     </div>
     <p class="muted" style="font-size:13px;margin:0 4px;line-height:1.45">Everything is stored on this device only, with no ads, no tracking and no account.
     To move your stats to another device, export here and import there.</p>
     <p class="muted" style="font-size:12px;text-align:center;margin:8px 0 0">Shao Sudoku v${VERSION} · <span id="offlineState">checking offline mode…</span></p>
     <p class="muted" style="font-size:10px;text-align:center;margin:2px 0 0;opacity:.6">${screenInfo()}</p>
-    <input type="file" id="importFile" accept="application/json,.json" class="hidden">`;
+    <input type="file" id="importFile" accept=".json,application/json,text/plain" class="file-hidden">`;
     $('settingsBody').innerHTML = html;
     updateOfflineState();
   }
@@ -1322,10 +1322,9 @@
     if (sb) { settings[sb.parentElement.dataset.seg] = sb.dataset.v; saveSettings(); applyAppearance(); renderSettings(); return; }
     const tp = e.target.closest('[data-theme-pick]');
     if (tp) { settings.theme = tp.dataset.themePick; saveSettings(); applyAppearance(); renderSettings(); return; }
-    const sw = e.target.closest('[data-accent]');
+    const sw = e.target.closest('.swatch[data-accent]');
     if (sw) { settings.accent = sw.dataset.accent; saveSettings(); applyAppearance(); renderSettings(); return; }
     if (e.target.closest('#btnExport')) exportData();
-    else if (e.target.closest('#btnImport')) $('importFile').click();
     else if (e.target.closest('#btnResetAll')) showModal(`<h3>Reset all statistics?</h3><p>Every level and all daily challenge results will be cleared.</p>
       <button class="btn btn-danger" data-act="yes">Reset everything</button><button class="btn btn-ghost" data-act="no">Cancel</button>`, {
       yes: () => { stats = defaultStats(); saveStats(); hideModal(); toast('All statistics reset'); }, no: hideModal });
