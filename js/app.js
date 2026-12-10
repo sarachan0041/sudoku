@@ -3,7 +3,7 @@
   'use strict';
   const S = window.Sudoku;
   const $ = (id) => document.getElementById(id);
-  const VERSION = '1.5.0';
+  const VERSION = '1.6.0';
 
   // ---------- storage ----------
   const store = {
@@ -24,7 +24,7 @@
   function defaultStats() {
     const byDiff = {};
     S.ORDER.forEach((d) => (byDiff[d] = emptyDiffStats()));
-    return { byDiff, recent: [], daily: {} };
+    return { byDiff, recent: [], daily: {}, points: { total: 0, log: [] }, pointsBackfilled: false };
   }
   let stats = normalizeStats(store.get('ss.stats', null));
   function normalizeStats(s) {
@@ -33,12 +33,58 @@
     S.ORDER.forEach((d) => (base.byDiff[d] = Object.assign(emptyDiffStats(), (s.byDiff || {})[d] || {})));
     base.recent = Array.isArray(s.recent) ? s.recent.slice(0, 50) : [];
     base.daily = s.daily && typeof s.daily === 'object' ? s.daily : {};
+    const pts = s.points && typeof s.points === 'object' ? s.points : {};
+    base.points = { total: +pts.total || 0, log: Array.isArray(pts.log) ? pts.log.slice(0, 500) : [] };
+    base.pointsBackfilled = !!s.pointsBackfilled;
     return base;
   }
   const saveStats = () => store.set('ss.stats', stats);
   const saveSettings = () => store.set('ss.settings', settings);
   let learn = store.get('ss.learn', {}); // { tech: { tried: true, practised: n } }
   const saveLearn = () => store.set('ss.learn', learn);
+
+  // ---------- points & ranks ----------
+  // base points and target time (minutes) per level
+  const POINTS = {
+    easy: { base: 100, par: 5 }, medium: { base: 200, par: 8 }, hard: { base: 350, par: 12 },
+    expert: { base: 550, par: 18 }, master: { base: 800, par: 25 }, extreme: { base: 1200, par: 35 },
+  };
+  const RANKS = [[0, 'Beginner'], [1000, 'Novice'], [3000, 'Solver'], [7500, 'Skilled'], [15000, 'Expert'],
+    [30000, 'Master'], [60000, 'Grandmaster'], [100000, 'Legend']];
+  // { base, speed, mistakes, hints, mult, total } – practice games score 0
+  function scoreGame(r) {
+    const cfg = POINTS[r.diff];
+    if (!cfg || r.practice) return { base: 0, speed: 0, mistakes: 0, hints: 0, mult: 1, total: 0 };
+    const base = cfg.base, par = cfg.par * 60000;
+    const speed = Math.round(base * Math.min(1, Math.max(0, (par - (r.time || 0)) / par)));
+    const mistakes = Math.round(base * 0.1 * (r.mistakes || 0));
+    const hints = Math.round(base * 0.1 * (r.hints || 0));
+    const raw = Math.max(Math.round(base * 0.2), base + speed - mistakes - hints);
+    const mult = r.daily ? 1.5 : 1;
+    return { base, speed, mistakes, hints, mult, total: Math.round(raw * mult) };
+  }
+  function rankOf(total) {
+    let i = 0;
+    while (i + 1 < RANKS.length && total >= RANKS[i + 1][0]) i++;
+    const next = RANKS[i + 1];
+    return { idx: i, name: RANKS[i][1], next: next ? { at: next[0], name: next[1] } : null,
+      progress: next ? (total - RANKS[i][0]) / (next[0] - RANKS[i][0]) : 1 };
+  }
+  function addPoints(entry) {
+    stats.points.total += entry.pts;
+    stats.points.log.unshift(entry);
+    stats.points.log = stats.points.log.slice(0, 500);
+  }
+  const fmtNum = (n) => Math.round(n).toLocaleString('en-US');
+  // one-time: score the wins already played before points existed
+  if (!stats.pointsBackfilled) {
+    stats.recent.filter((r) => r.won && !r.practice && POINTS[r.diff]).reverse().forEach((r) => {
+      const sc = scoreGame({ diff: r.diff, time: r.time, mistakes: r.mistakes, hints: 0, daily: r.daily });
+      addPoints({ at: r.at, pts: sc.total, diff: r.diff, time: r.time, mistakes: r.mistakes, hints: 0, daily: r.daily || null });
+    });
+    stats.pointsBackfilled = true;
+    saveStats();
+  }
 
   let game = store.get('ss.game', null);
   const saveGame = () => (game ? store.set('ss.game', game) : store.del('ss.game'));
@@ -581,8 +627,18 @@
       if (rec.best == null || g.elapsed < rec.best) { pb = rec.won > 1 || rec.best != null; rec.best = g.elapsed; }
       rec.streak++; rec.bestStreak = Math.max(rec.bestStreak, rec.streak);
     }
-    stats.recent.unshift({ diff: g.diff, daily: g.daily, practice: g.practice, won: true, time: g.elapsed, mistakes: g.mistakes, at: Date.now() });
+    const at = Date.now();
+    stats.recent.unshift({ diff: g.diff, daily: g.daily, practice: g.practice, won: true, time: g.elapsed, mistakes: g.mistakes, at });
     stats.recent = stats.recent.slice(0, 50);
+    let sc = null, entry = null, rankUp = null;
+    if (!g.practice) {
+      sc = scoreGame({ diff: g.diff, time: g.elapsed, mistakes: g.mistakes, hints: g.hints, daily: g.daily });
+      const before = rankOf(stats.points.total);
+      entry = { at, pts: sc.total, diff: g.diff, time: g.elapsed, mistakes: g.mistakes, hints: g.hints, daily: g.daily || null };
+      addPoints(entry);
+      const after = rankOf(stats.points.total);
+      if (after.idx > before.idx) rankUp = after.name;
+    }
     saveStats(); saveGame();
     sfx.win(); buzz([20, 60, 20]);
     cells.forEach((c, i) => { c.style.animationDelay = (S.ROW[i] + S.COL[i]) * 35 + 'ms'; c.classList.add('win'); });
@@ -592,6 +648,9 @@
         <div class="modal-icon"><svg><use href="#i-trophy"/></svg></div>
         <h3>${g.daily ? 'Daily challenge solved!' : g.practice ? 'Practice complete!' : 'Well done!'}</h3>
         ${pb ? '<div class="pb">New personal best!</div>' : ''}
+        ${sc ? `<div class="points-won"><strong>+${fmtNum(sc.total)}</strong><span>points</span></div>
+        <div class="pts-break">Base ${sc.base} · Speed +${sc.speed}${sc.mistakes ? ` · Mistakes −${sc.mistakes}` : ''}${sc.hints ? ` · Hints −${sc.hints}` : ''}${sc.mult > 1 ? ' · Daily ×1.5' : ''}</div>
+        ${rankUp ? `<div class="rank-up">Rank up! You're now <b>${rankUp}</b></div>` : ''}` : ''}
         <div class="win-stats">
           <div><span>Difficulty</span><strong>${label(g.diff)}</strong></div>
           <div><span>Time</span><strong>${fmtTime(g.elapsed)}</strong></div>
@@ -600,7 +659,9 @@
         </div>
         ${reviewHTML(g)}
         <button class="btn btn-primary" data-act="again">${g.daily ? 'Back to calendar' : g.practice ? 'Practise again' : 'New game'}</button>
+        ${entry ? '<button class="btn btn-secondary" data-act="share">Share score</button>' : ''}
         <button class="btn btn-ghost" data-act="home">Home</button>`, {
+        share: () => shareScore(entry),
         again: () => { hideModal(); if (g.daily) go('daily'); else if (g.practice) startPractice(g.practice); else openDiffSheet(); },
         home: () => { hideModal(); go('home'); },
       });
@@ -661,6 +722,11 @@
     $('homeDailyBadge').innerHTML = `<svg><use href="#i-${solved ? 'check' : 'calendar'}"/></svg>`;
     const won = S.ORDER.reduce((a, d) => a + stats.byDiff[d].won, 0) + Object.keys(stats.daily).length;
     $('homeWon').textContent = won;
+    const rk = rankOf(stats.points.total);
+    $('rankName').textContent = rk.name;
+    $('rankPts').textContent = fmtNum(stats.points.total);
+    $('rankBar').style.width = Math.round(rk.progress * 100) + '%';
+    $('rankNext').textContent = rk.next ? `${fmtNum(rk.next.at - stats.points.total)} points to ${rk.next.name}` : 'Top rank reached!';
     $('homeStreak').textContent = Math.max(0, ...S.ORDER.map((d) => stats.byDiff[d].streak));
     $('homeDailyStreak').textContent = dailyStreaks().current;
     if (!$('homeHero').firstChild) {
@@ -677,6 +743,7 @@
     } else cont.classList.add('hidden');
   }
   $('btnContinue').addEventListener('click', () => go('game'));
+  $('homeRank').addEventListener('click', () => { statsTab = 'board'; });
   $('btnNewGame').addEventListener('click', openDiffSheet);
   $('homeDaily').addEventListener('click', () => startDaily(dateKey()));
 
@@ -947,13 +1014,126 @@
   });
   $('learnBack').addEventListener('click', () => { lessonId = null; lessonSt = null; renderLearn(); });
 
+  // ---------- share score card ----------
+  const APP_URL = 'https://sarachan0041.github.io/sudoku/';
+  function cssVar(n) { return getComputedStyle(document.documentElement).getPropertyValue(n).trim(); }
+  function scoreCardCanvas(entry) {
+    const W = 1080, c = document.createElement('canvas'); c.width = W; c.height = W;
+    const x = c.getContext('2d');
+    const bg = cssVar('--bg') || '#f3f5fa', surf = cssVar('--surface') || '#fff', text = cssVar('--text') || '#1b2130',
+      muted = cssVar('--muted') || '#6c7489', acc = cssVar('--accent') || '#3d6df2';
+    const F = (w, sz) => `${w} ${sz}px -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, sans-serif`;
+    const rr = (X, Y, w, h, r, fill) => { x.beginPath(); x.roundRect ? x.roundRect(X, Y, w, h, r) : x.rect(X, Y, w, h); x.fillStyle = fill; x.fill(); };
+    x.fillStyle = bg; x.fillRect(0, 0, W, W);
+    rr(60, 60, W - 120, W - 120, 56, surf);
+    // brand
+    rr(120, 120, 64, 64, 16, acc);
+    x.fillStyle = surf; [141, 161].forEach((p) => { x.fillRect(p, 120, 4, 64); x.fillRect(120, p, 64, 4); });
+    x.fillStyle = text; x.font = F(800, 46); x.textBaseline = 'middle'; x.fillText('Shao Sudoku', 204, 154);
+    const rk = rankOf(stats.points.total);
+    x.textAlign = 'center';
+    if (entry) {
+      const d = new Date(entry.at);
+      x.fillStyle = muted; x.font = F(600, 40);
+      x.fillText(entry.daily ? `Daily challenge · ${prettyDate(entry.daily)} · ${label(entry.diff)}` : `${label(entry.diff)} puzzle · ${MON3[d.getMonth()]} ${d.getDate()}`, W / 2, 300);
+      x.fillStyle = acc; x.font = F(800, 200); x.fillText(fmtNum(entry.pts), W / 2, 460);
+      x.fillStyle = muted; x.font = F(700, 40); x.fillText('POINTS', W / 2, 590);
+      const cols = [['Time', fmtTime(entry.time)], ['Mistakes', String(entry.mistakes)], ['Hints', String(entry.hints || 0)]];
+      cols.forEach(([k, v], i) => {
+        const cx = 240 + i * 300;
+        rr(cx - 130, 650, 260, 170, 28, bg);
+        x.fillStyle = text; x.font = F(800, 64); x.fillText(v, cx, 715);
+        x.fillStyle = muted; x.font = F(600, 32); x.fillText(k, cx, 785);
+      });
+    } else {
+      x.fillStyle = muted; x.font = F(600, 44); x.fillText('My rank', W / 2, 310);
+      x.fillStyle = acc; x.font = F(800, 150); x.fillText(rk.name, W / 2, 450);
+      x.fillStyle = text; x.font = F(800, 90); x.fillText(`${fmtNum(stats.points.total)} points`, W / 2, 610);
+      const best = stats.points.log.slice().sort((a, b) => b.pts - a.pts)[0];
+      x.fillStyle = muted; x.font = F(600, 38);
+      x.fillText(best ? `Best game: ${fmtNum(best.pts)} pts · ${label(best.diff)} in ${fmtTime(best.time)}` : 'Just getting started!', W / 2, 740);
+    }
+    x.fillStyle = text; x.font = F(700, 38);
+    x.fillText(entry ? `Rank: ${rk.name} · ${fmtNum(stats.points.total)} pts` : `${stats.points.log.length} puzzles scored`, W / 2, 880);
+    x.fillStyle = muted; x.font = F(500, 30); x.fillText(APP_URL.replace('https://', ''), W / 2, 950);
+    return c;
+  }
+  function shareText(entry) {
+    const rk = rankOf(stats.points.total);
+    if (!entry) return `My Shao Sudoku rank: ${rk.name} with ${fmtNum(stats.points.total)} points 🧩\nPlay free, no ads: ${APP_URL}`;
+    return `Shao Sudoku 🧩 ${entry.daily ? `Daily ${prettyDate(entry.daily)} (${label(entry.diff)})` : label(entry.diff)}\n` +
+      `⏱ ${fmtTime(entry.time)} · ❌ ${entry.mistakes} · 💡 ${entry.hints || 0}\n⭐ ${fmtNum(entry.pts)} points · Rank: ${rk.name}\n` +
+      (entry.daily ? 'Same puzzle for everyone today, can you beat my time?\n' : '') + APP_URL;
+  }
+  function shareScore(entry) {
+    const text = shareText(entry);
+    let file = null;
+    try {
+      // built synchronously so iOS still treats the share as part of the tap
+      const url = scoreCardCanvas(entry).toDataURL('image/png');
+      const bin = atob(url.split(',')[1]); const arr = new Uint8Array(bin.length);
+      for (let i = 0; i < bin.length; i++) arr[i] = bin.charCodeAt(i);
+      file = new File([arr], 'shao-sudoku-score.png', { type: 'image/png' });
+    } catch (e) { file = null; }
+    const done = () => {};
+    if (file && navigator.canShare && navigator.canShare({ files: [file] })) {
+      navigator.share({ files: [file], text }).then(done).catch(done); return;
+    }
+    if (navigator.share) { navigator.share({ text }).then(done).catch(done); return; }
+    if (navigator.clipboard) navigator.clipboard.writeText(text).then(() => toast('Score copied, paste it to a friend'), () => toast('Sharing isn’t available here'));
+    else toast('Sharing isn’t available here');
+  }
+  window.__shaoShare = { scoreCardCanvas, shareText, scoreGame, rankOf };
+
   // ---------- stats ----------
-  let statsTab = 'easy';
+  let statsTab = 'board';
+  function renderBoard() {
+    const P = stats.points, rk = rankOf(P.total), now = new Date();
+    const dayStart = new Date(now.getFullYear(), now.getMonth(), now.getDate()).getTime();
+    const sumSince = (t) => P.log.filter((e) => e.at >= t).reduce((a, e) => a + e.pts, 0);
+    const days = [...Array(7).keys()].reverse().map((k) => {
+      const st = dayStart - k * 864e5;
+      return { d: new Date(st), pts: P.log.filter((e) => e.at >= st && e.at < st + 864e5).reduce((a, e) => a + e.pts, 0) };
+    });
+    const max = Math.max(1, ...days.map((x) => x.pts));
+    const top = P.log.slice().sort((a, b) => b.pts - a.pts).slice(0, 10);
+    return `<div class="board-card">
+        <div class="rank-top"><span class="rank-badge">${rk.idx + 1}</span>
+          <div class="rank-mid"><small>Rank</small><strong>${rk.name}</strong></div>
+          <div class="rank-pts"><strong>${fmtNum(P.total)}</strong><small>points</small></div></div>
+        <div class="rank-bar"><i style="width:${Math.round(rk.progress * 100)}%"></i></div>
+        <small class="muted">${rk.next ? `${fmtNum(rk.next.at - P.total)} points to ${rk.next.name}` : 'Top rank reached!'}</small>
+        <div class="board-sums"><div><strong>${fmtNum(sumSince(dayStart))}</strong><span>Today</span></div>
+          <div><strong>${fmtNum(sumSince(dayStart - 6 * 864e5))}</strong><span>Last 7 days</span></div>
+          <div><strong>${P.log.length}</strong><span>Games scored</span></div></div>
+        <button class="btn btn-secondary" id="shareRank">Share my rank</button>
+      </div>
+      <div class="stat-group"><h4>Points, last 7 days</h4><div class="bars">${days.map((x) =>
+        `<div class="bar"><span class="bar-v">${x.pts ? fmtNum(x.pts) : ''}</span><i style="height:${Math.round((x.pts / max) * 100)}%"></i><small>${'SMTWTFS'[x.d.getDay()]}</small></div>`).join('')}</div></div>
+      <div class="stat-group"><h4>Top 10 games</h4>${top.length ? top.map((e, n) => {
+        const d = new Date(e.at);
+        return `<button class="top-row" data-top="${e.at}"><span class="top-n">${n + 1}</span>
+          <span class="top-info"><strong>${e.daily ? 'Daily · ' : ''}${label(e.diff)}</strong><small>${fmtTime(e.time)} · ${e.mistakes} mistake${e.mistakes === 1 ? '' : 's'}${e.hints ? ` · ${e.hints} hint${e.hints === 1 ? '' : 's'}` : ''} · ${MON3[d.getMonth()]} ${d.getDate()}</small></span>
+          <span class="top-pts">${fmtNum(e.pts)}</span></button>`;
+      }).join('') : '<div class="stat-row muted">Solve a puzzle to get on the board!</div>'}</div>
+      <div class="stat-group"><h4>How points work</h4><div class="how">
+        Each level has base points and a target time (Easy 100 / 5 min up to Extreme 1,200 / 35 min).
+        Beat the target to earn a speed bonus of up to double. Each mistake or hint costs 10% of the base.
+        Daily challenges are worth ×1.5. Practice games don't score.</div></div>`;
+  }
   function renderStats() {
-    const tabs = [...S.ORDER, 'daily'];
-    $('statsChips').innerHTML = tabs.map((t) => `<button class="chip ${t === statsTab ? 'active' : ''}" data-tab="${t}">${t === 'daily' ? 'Daily' : label(t)}</button>`).join('');
+    const tabs = ['board', ...S.ORDER, 'daily'];
+    $('statsChips').innerHTML = tabs.map((t) => `<button class="chip ${t === statsTab ? 'active' : ''}" data-tab="${t}">${t === 'daily' ? 'Daily' : t === 'board' ? 'Leaderboard' : label(t)}</button>`).join('');
     const row = (k, v) => `<div class="stat-row"><span>${k}</span><strong>${v}</strong></div>`;
     let html = '';
+    if (statsTab === 'board') {
+      $('statsBody').innerHTML = renderBoard();
+      $('shareRank').addEventListener('click', () => shareScore(null));
+      $('statsBody').querySelectorAll('[data-top]').forEach((b) => b.addEventListener('click', () => {
+        const e = stats.points.log.find((x) => String(x.at) === b.dataset.top); if (e) shareScore(e);
+      }));
+      return;
+    }
     if (statsTab === 'daily') {
       const st = dailyStreaks();
       const times = Object.values(stats.daily).map((x) => x.time);
@@ -1134,6 +1314,10 @@
     Object.entries(inc.daily).forEach(([k, v]) => { if (!stats.daily[k] || v.time < stats.daily[k].time) stats.daily[k] = v; });
     const seen = new Set(stats.recent.map((r) => r.at + ':' + r.time));
     stats.recent = stats.recent.concat(inc.recent.filter((r) => !seen.has(r.at + ':' + r.time))).sort((x, y) => y.at - x.at).slice(0, 50);
+    const have = new Set(stats.points.log.map((e) => e.at + ':' + e.pts));
+    inc.points.log.forEach((e) => { if (!have.has(e.at + ':' + e.pts)) { stats.points.total += e.pts; stats.points.log.push(e); } });
+    stats.points.log.sort((x, y) => y.at - x.at); stats.points.log = stats.points.log.slice(0, 500);
+    stats.pointsBackfilled = true;
     saveStats();
   }
 
