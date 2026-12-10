@@ -3,7 +3,7 @@
   'use strict';
   const S = window.Sudoku;
   const $ = (id) => document.getElementById(id);
-  const VERSION = '1.7.1';
+  const VERSION = '1.7.2';
 
   // ---------- storage ----------
   const store = {
@@ -1435,7 +1435,7 @@
 
   if ('serviceWorker' in navigator && location.protocol !== 'file:') {
     window.addEventListener('load', () => {
-      navigator.serviceWorker.register('sw.js').then((reg) => {
+      navigator.serviceWorker.register('sw.js', { updateViaCache: 'none' }).then((reg) => {
         reg.addEventListener('updatefound', () => {
           const nw = reg.installing;
           nw && nw.addEventListener('statechange', () => {
