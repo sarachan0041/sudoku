@@ -3,7 +3,7 @@
   'use strict';
   const S = window.Sudoku;
   const $ = (id) => document.getElementById(id);
-  const VERSION = '1.6.1';
+  const VERSION = '1.7.0';
 
   // ---------- storage ----------
   const store = {
@@ -51,6 +51,20 @@
   };
   const RANKS = [[0, 'Beginner'], [1000, 'Novice'], [3000, 'Solver'], [7500, 'Skilled'], [15000, 'Expert'],
     [30000, 'Master'], [60000, 'Grandmaster'], [100000, 'Legend']];
+  // each rank's emblem, colours and motto (index matches RANKS)
+  const RANK_LOOK = [
+    { icon: '🌱', c1: '#5ec27a', c2: '#2e8b57', motto: 'Every expert starts here' },
+    { icon: '⭐', c1: '#4cc3f7', c2: '#2563eb', motto: 'Getting the hang of it' },
+    { icon: '🧩', c1: '#2dd4bf', c2: '#0d9488', motto: 'The patterns start to click' },
+    { icon: '⚡', c1: '#a78bfa', c2: '#7c3aed', motto: 'Quick eyes, sharp logic' },
+    { icon: '🔥', c1: '#fb923c', c2: '#dc4c0c', motto: 'Hard puzzles fear you' },
+    { icon: '👑', c1: '#f472b6', c2: '#be185d', motto: 'Calm under pressure' },
+    { icon: '💎', c1: '#818cf8', c2: '#312e81', motto: 'Very few get this far' },
+    { icon: '🏆', c1: '#fde68a', c2: '#d97706', motto: 'Sudoku royalty' },
+  ];
+  const rankVars = (i) => `--r1:${RANK_LOOK[i].c1};--r2:${RANK_LOOK[i].c2}`;
+  const rankBadge = (i, extra = '') =>
+    `<span class="rank-badge rk${i === 7 ? ' legend' : ''} ${extra}" style="${rankVars(i)}">${RANK_LOOK[i].icon}</span>`;
   // { base, speed, mistakes, hints, mult, total } – practice games score 0
   function scoreGame(r) {
     const cfg = POINTS[r.diff];
@@ -637,7 +651,7 @@
       entry = { at, pts: sc.total, diff: g.diff, time: g.elapsed, mistakes: g.mistakes, hints: g.hints, daily: g.daily || null };
       addPoints(entry);
       const after = rankOf(stats.points.total);
-      if (after.idx > before.idx) rankUp = after.name;
+      if (after.idx > before.idx) rankUp = after.idx;
     }
     saveStats(); saveGame();
     sfx.win(); buzz([20, 60, 20]);
@@ -650,7 +664,7 @@
         ${pb ? '<div class="pb">New personal best!</div>' : ''}
         ${sc ? `<div class="points-won"><strong>+${fmtNum(sc.total)}</strong><span>points</span></div>
         <div class="pts-break">Base ${sc.base} · Speed +${sc.speed}${sc.mistakes ? ` · Mistakes −${sc.mistakes}` : ''}${sc.hints ? ` · Hints −${sc.hints}` : ''}${sc.mult > 1 ? ' · Daily ×1.5' : ''}</div>
-        ${rankUp ? `<div class="rank-up">Rank up! You're now <b>${rankUp}</b></div>` : ''}` : ''}
+        ${rankUp != null ? `<div class="rank-up" style="${rankVars(rankUp)}">${RANK_LOOK[rankUp].icon} Rank up! You're now <b>${RANKS[rankUp][1]}</b></div>` : ''}` : ''}
         <div class="win-stats">
           <div><span>Difficulty</span><strong>${label(g.diff)}</strong></div>
           <div><span>Time</span><strong>${fmtTime(g.elapsed)}</strong></div>
@@ -724,6 +738,9 @@
     $('homeWon').textContent = won;
     const rk = rankOf(stats.points.total);
     $('rankName').textContent = rk.name;
+    const hb = $('homeRank').querySelector('.rank-badge');
+    hb.outerHTML = rankBadge(rk.idx, 'tap');
+    $('homeRank').setAttribute('style', rankVars(rk.idx));
     $('rankPts').textContent = fmtNum(stats.points.total);
     $('rankBar').style.width = Math.round(rk.progress * 100) + '%';
     $('rankNext').textContent = rk.next ? `${fmtNum(rk.next.at - stats.points.total)} points to ${rk.next.name}` : 'Top rank reached!';
@@ -743,7 +760,32 @@
     } else cont.classList.add('hidden');
   }
   $('btnContinue').addEventListener('click', () => go('game'));
-  $('homeRank').addEventListener('click', () => { statsTab = 'board'; });
+  $('homeRank').addEventListener('click', (e) => {
+    if (e.target.closest('.rank-badge')) { e.stopPropagation(); openRanks(); return; }
+    statsTab = 'board';
+  });
+  function openRanks() {
+    const total = stats.points.total, rk = rankOf(total);
+    const rows = RANKS.map(([at, name], i) => {
+      const state = i < rk.idx ? 'done' : i === rk.idx ? 'current' : 'locked';
+      const right = state === 'done' ? '<span class="rr-ok">✓</span>'
+        : state === 'current' ? '<span class="rr-you">You</span>'
+        : `<span class="rr-need">${fmtNum(at)}<small>points</small></span>`;
+      return `<div class="rank-row ${state}" style="${rankVars(i)}">${rankBadge(i)}
+        <div class="rr-mid"><strong>${name}</strong><small>${RANK_LOOK[i].motto}</small>
+        ${state === 'current' && rk.next ? `<div class="rank-bar"><i style="width:${Math.round(rk.progress * 100)}%"></i></div><small>${fmtNum(rk.next.at - total)} points to ${rk.next.name}</small>` : ''}
+        ${state === 'locked' ? `<small class="rr-lock">${fmtNum(at - total)} points to go</small>` : ''}</div>${right}</div>`;
+    }).join('');
+    showModal(`<h3>Ranks</h3><p>Solve puzzles to earn points. Faster solves and daily challenges earn more.</p>
+      <div class="rank-list">${rows}</div>
+      <button class="btn btn-primary" data-act="board">Open leaderboard</button>
+      <button class="btn btn-ghost" data-act="close">Close</button>`, {
+      board: () => { hideModal(); statsTab = 'board'; if (route === 'stats') renderStats(); else go('stats'); },
+      close: hideModal,
+    });
+    const cur = $('modalCard').querySelector('.rank-row.current');
+    if (cur) cur.scrollIntoView({ block: 'center' });
+  }
   $('btnNewGame').addEventListener('click', openDiffSheet);
   $('homeDaily').addEventListener('click', () => startDaily(dateKey()));
 
@@ -1047,14 +1089,15 @@
       });
     } else {
       x.fillStyle = muted; x.font = F(600, 44); x.fillText('My rank', W / 2, 310);
-      x.fillStyle = acc; x.font = F(800, 150); x.fillText(rk.name, W / 2, 450);
-      x.fillStyle = text; x.font = F(800, 90); x.fillText(`${fmtNum(stats.points.total)} points`, W / 2, 610);
+      x.font = F(800, 110); x.fillText(RANK_LOOK[rk.idx].icon, W / 2, 380);
+      x.fillStyle = RANK_LOOK[rk.idx].c2; x.font = F(800, 120); x.fillText(rk.name, W / 2, 500);
+      x.fillStyle = text; x.font = F(800, 90); x.fillText(`${fmtNum(stats.points.total)} points`, W / 2, 630);
       const best = stats.points.log.slice().sort((a, b) => b.pts - a.pts)[0];
       x.fillStyle = muted; x.font = F(600, 38);
       x.fillText(best ? `Best game: ${fmtNum(best.pts)} pts · ${label(best.diff)} in ${fmtTime(best.time)}` : 'Just getting started!', W / 2, 740);
     }
     x.fillStyle = text; x.font = F(700, 38);
-    x.fillText(entry ? `Rank: ${rk.name} · ${fmtNum(stats.points.total)} pts` : `${stats.points.log.length} puzzles scored`, W / 2, 880);
+    x.fillText(entry ? `Rank: ${RANK_LOOK[rk.idx].icon} ${rk.name} · ${fmtNum(stats.points.total)} pts` : `${stats.points.log.length} puzzles scored`, W / 2, 880);
     x.fillStyle = muted; x.font = F(500, 30); x.fillText(APP_URL.replace('https://', ''), W / 2, 950);
     return c;
   }
@@ -1097,12 +1140,12 @@
     });
     const max = Math.max(1, ...days.map((x) => x.pts));
     const top = P.log.slice().sort((a, b) => b.pts - a.pts).slice(0, 10);
-    return `<div class="board-card">
-        <div class="rank-top"><span class="rank-badge">${rk.idx + 1}</span>
+    return `<div class="board-card" style="${rankVars(rk.idx)}">
+        <div class="rank-top">${rankBadge(rk.idx, 'tap')}
           <div class="rank-mid"><small>Rank</small><strong>${rk.name}</strong></div>
           <div class="rank-pts"><strong>${fmtNum(P.total)}</strong><small>points</small></div></div>
         <div class="rank-bar"><i style="width:${Math.round(rk.progress * 100)}%"></i></div>
-        <small class="muted">${rk.next ? `${fmtNum(rk.next.at - P.total)} points to ${rk.next.name}` : 'Top rank reached!'}</small>
+        <div class="rank-next"><small class="muted">${rk.next ? `${fmtNum(rk.next.at - P.total)} points to ${rk.next.name}` : 'Top rank reached!'}</small><button class="link-btn" id="allRanks">All ranks ›</button></div>
         <div class="board-sums"><div><strong>${fmtNum(sumSince(dayStart))}</strong><span>Today</span></div>
           <div><strong>${fmtNum(sumSince(dayStart - 6 * 864e5))}</strong><span>Last 7 days</span></div>
           <div><strong>${P.log.length}</strong><span>Games scored</span></div></div>
@@ -1129,6 +1172,8 @@
     if (statsTab === 'board') {
       $('statsBody').innerHTML = renderBoard();
       $('shareRank').addEventListener('click', () => shareScore(null));
+      $('allRanks').addEventListener('click', openRanks);
+      $('statsBody').querySelector('.board-card .rank-badge').addEventListener('click', openRanks);
       $('statsBody').querySelectorAll('[data-top]').forEach((b) => b.addEventListener('click', () => {
         const e = stats.points.log.find((x) => String(x.at) === b.dataset.top); if (e) shareScore(e);
       }));

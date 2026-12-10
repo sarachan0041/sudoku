@@ -425,3 +425,32 @@ html, body { overflow: hidden; }
 .modal-card { max-height: calc(var(--app-h, 100dvh) - 48px); overflow-y: auto; }
 
 @container (max-height: 120px) { .home-hero .mini { display: none; } }
+
+/* ---------- rank looks (v1.7.0) ---------- */
+.rank-badge.rk { background: linear-gradient(135deg, var(--r1), var(--r2)); font-size: 22px; line-height: 1;
+  box-shadow: 0 0 0 3px color-mix(in srgb, var(--r1) 30%, transparent), 0 4px 10px color-mix(in srgb, var(--r2) 35%, transparent); }
+.rank-badge.tap { cursor: pointer; position: relative; }
+.rank-badge.tap::after { content: 'i'; position: absolute; right: -4px; bottom: -4px; width: 16px; height: 16px; border-radius: 50%;
+  background: var(--surface); color: var(--muted); font: 700 11px/16px Georgia, serif; text-align: center; box-shadow: var(--shadow); }
+.rank-badge.legend { background: linear-gradient(120deg, #fde68a 0%, #f59e0b 35%, #fff7d1 50%, #f59e0b 65%, #b45309 100%);
+  background-size: 250% 100%; animation: shimmer 3s linear infinite; }
+@keyframes shimmer { from { background-position: 100% 0; } to { background-position: -150% 0; } }
+.rank-card[style] .rank-bar i, .board-card[style] .rank-bar i, .rank-row .rank-bar i { background: linear-gradient(90deg, var(--r1), var(--r2)); }
+.rank-card[style] .rank-mid strong, .board-card[style] .rank-mid strong, .rank-row.current .rr-mid strong { color: color-mix(in srgb, var(--r2) 65%, var(--text)); }
+.rank-next { display: flex; justify-content: space-between; align-items: center; gap: 8px; }
+.link-btn { color: var(--accent); font-weight: 600; font-size: 13px; padding: 4px 0; }
+.rank-up { background: linear-gradient(135deg, var(--r1, var(--accent)), var(--r2, var(--accent))); }
+.rank-list { display: flex; flex-direction: column; gap: 8px; margin: 4px 0 14px; text-align: left; }
+.rank-row { display: flex; align-items: center; gap: 12px; padding: 10px 12px; border-radius: 16px; background: var(--surface-2); }
+.rank-row .rank-badge { width: 44px; height: 44px; }
+.rr-mid { flex: 1; display: flex; flex-direction: column; gap: 3px; min-width: 0; }
+.rr-mid strong { font-size: 16px; }
+.rr-mid small { color: var(--muted); font-size: 12px; }
+.rr-mid .rank-bar { margin-top: 3px; height: 6px; }
+.rank-row.current { background: color-mix(in srgb, var(--r1) 18%, var(--surface)); box-shadow: inset 0 0 0 2px var(--r1); }
+.rank-row.locked .rank-badge { filter: grayscale(1); opacity: .45; box-shadow: none; animation: none; }
+.rank-row.locked .rr-mid strong { color: var(--muted); }
+.rr-ok { width: 26px; height: 26px; border-radius: 50%; background: var(--r2); color: #fff; display: grid; place-items: center; font-weight: 800; font-size: 14px; }
+.rr-you { background: linear-gradient(135deg, var(--r1), var(--r2)); color: #fff; font-weight: 700; font-size: 12px; padding: 4px 10px; border-radius: 999px; }
+.rr-need { display: flex; flex-direction: column; align-items: flex-end; font-weight: 700; font-size: 14px; color: var(--muted); }
+.rr-need small { font-weight: 500; font-size: 11px; }
