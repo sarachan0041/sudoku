@@ -462,3 +462,38 @@ html, body { overflow: hidden; }
 
 .file-hidden { position: absolute; left: -9999px; width: 1px; height: 1px; opacity: 0; }
 .set-row.btn-row { cursor: pointer; }
+.points-won.none { color: var(--muted); }
+
+/* ---------- pencil marks in lessons & hints (v1.8.0) ---------- */
+.notes.pm span.em { color: var(--accent); font-weight: 800; }
+.notes.pm span.x { color: var(--err); text-decoration: line-through; text-decoration-thickness: 2px; opacity: .85; }
+.lesson-board .notes.pm, #board .notes.pm { font-size: calc(2.9cqw * var(--cell-font)); }
+.walk { display: flex; flex-direction: column; gap: 10px; }
+.walk-head { display: flex; justify-content: space-between; align-items: baseline; gap: 8px; }
+.walk-head .muted { font-size: 12px; }
+.walk-grid { container-type: inline-size; display: grid; width: 100%; border: 2px solid var(--line-strong); border-radius: 10px; overflow: hidden; background: var(--cell-bg); }
+.wcell { position: relative; aspect-ratio: 1; display: grid; place-items: center; border-right: 1px solid var(--line); border-bottom: 1px solid var(--line);
+  font-size: calc(100cqw / var(--cols) * .5); font-weight: 600; color: var(--text); background: var(--cell-bg); }
+.wcell.br { border-right: 2px solid var(--line-strong); }
+.wcell.bb { border-bottom: 2px solid var(--line-strong); }
+.wcell .notes { font-size: calc(100cqw / var(--cols) * .26); }
+.walk-grid[style*="--cols:3"] { max-width: 230px; align-self: center; }
+.walk-grid[style*="--cols:3"] .wcell .notes { font-size: calc(100cqw / 3 * .24); }
+.wcell.w-hl { background: var(--accent-soft); }
+.wcell.w-ring { background: color-mix(in srgb, #ffb02e 38%, var(--cell-bg)); box-shadow: inset 0 0 0 2px #e89a12; }
+.wcell.w-x { background: color-mix(in srgb, var(--err) 14%, var(--cell-bg)); }
+.wcell.w-put { background: var(--accent-mid); color: var(--accent); box-shadow: inset 0 0 0 2px var(--accent); animation: zoom .35s ease; }
+.walk-cap { margin: 0; font-size: 15px; line-height: 1.45; min-height: 3em; }
+.walk-nav { display: flex; align-items: center; justify-content: space-between; gap: 8px; }
+.walk-nav .btn { min-height: 40px; width: auto; padding: 0 16px; font-size: 15px; }
+.walk-nav .btn:disabled { opacity: .35; }
+.walk-dots { display: flex; gap: 5px; flex-wrap: wrap; justify-content: center; }
+.walk-dots i { width: 7px; height: 7px; border-radius: 50%; background: var(--line); }
+.walk-dots i.on { background: var(--accent); }
+.primer { display: flex; flex-direction: column; gap: 8px; margin-top: 6px; }
+.primer .walk-grid { max-width: 150px; }
+.primer .muted { font-size: 13px; line-height: 1.45; }
+.tstep { display: flex; gap: 8px; align-items: flex-start; opacity: .6; margin-bottom: 6px; }
+.tstep:last-child { margin-bottom: 0; }
+.tstep.now { opacity: 1; }
+.tstep b { flex: none; width: 20px; height: 20px; border-radius: 50%; background: var(--accent); color: #fff; font-size: 12px; display: grid; place-items: center; margin-top: 1px; }

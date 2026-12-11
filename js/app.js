@@ -3,7 +3,7 @@
   'use strict';
   const S = window.Sudoku;
   const $ = (id) => document.getElementById(id);
-  const VERSION = '1.7.5';
+  const VERSION = '1.8.0';
 
   // ---------- storage ----------
   const store = {
@@ -24,7 +24,7 @@
   function defaultStats() {
     const byDiff = {};
     S.ORDER.forEach((d) => (byDiff[d] = emptyDiffStats()));
-    return { byDiff, recent: [], daily: {}, points: { total: 0, log: [] }, pointsBackfilled: false };
+    return { byDiff, recent: [], daily: {}, points: { total: 0, log: [] }, pointsBackfilled: false, hintRuleV2: false };
   }
   let stats = normalizeStats(store.get('ss.stats', null));
   function normalizeStats(s) {
@@ -36,6 +36,7 @@
     const pts = s.points && typeof s.points === 'object' ? s.points : {};
     base.points = { total: +pts.total || 0, log: Array.isArray(pts.log) ? pts.log.slice(0, 500) : [] };
     base.pointsBackfilled = !!s.pointsBackfilled;
+    base.hintRuleV2 = !!s.hintRuleV2;
     return base;
   }
   const saveStats = () => store.set('ss.stats', stats);
@@ -65,17 +66,25 @@
   const rankVars = (i) => `--r1:${RANK_LOOK[i].c1};--r2:${RANK_LOOK[i].c2}`;
   const rankBadge = (i, extra = '') =>
     `<span class="rank-badge rk${i === 7 ? ' legend' : ''} ${extra}" style="${rankVars(i)}">${RANK_LOOK[i].icon}</span>`;
-  // { base, speed, mistakes, hints, mult, total } – practice games score 0
+  const HINT_LIMIT = 10; // this many hints or more = no points, no personal best
+  const hintHeavy = (hints) => (hints || 0) >= HINT_LIMIT;
+  // { base, speed, mistakes, hints, mult, floor, noPoints, total } – practice games score 0.
+  // Any hint cancels the speed bonus; each mistake/hint costs 10% of base;
+  // the 20% minimum only protects games with 3 hints or fewer; 10+ hints score nothing.
   function scoreGame(r) {
     const cfg = POINTS[r.diff];
-    if (!cfg || r.practice) return { base: 0, speed: 0, mistakes: 0, hints: 0, mult: 1, total: 0 };
-    const base = cfg.base, par = cfg.par * 60000;
-    const speed = Math.round(base * Math.min(1, Math.max(0, (par - (r.time || 0)) / par)));
-    const mistakes = Math.round(base * 0.1 * (r.mistakes || 0));
-    const hints = Math.round(base * 0.1 * (r.hints || 0));
-    const raw = Math.max(Math.round(base * 0.2), base + speed - mistakes - hints);
+    const zero = { base: 0, speed: 0, mistakes: 0, hints: 0, mult: 1, floor: false, noPoints: false, total: 0 };
+    if (!cfg || r.practice) return zero;
+    const base = cfg.base, par = cfg.par * 60000, nh = r.hints || 0;
     const mult = r.daily ? 1.5 : 1;
-    return { base, speed, mistakes, hints, mult, total: Math.round(raw * mult) };
+    if (hintHeavy(nh)) return { ...zero, base, mult, noPoints: true };
+    const speed = nh ? 0 : Math.round(base * Math.min(1, Math.max(0, (par - (r.time || 0)) / par)));
+    let left = base + speed;
+    const mistakes = Math.min(left, Math.round(base * 0.1 * (r.mistakes || 0))); left -= mistakes;
+    const hints = Math.min(left, Math.round(base * 0.1 * nh)); left -= hints;
+    const min = nh <= 3 ? Math.round(base * 0.2) : 0;
+    const floor = left < min;
+    return { base, speed, mistakes, hints, mult, floor, noPoints: false, total: Math.round(Math.max(left, min) * mult) };
   }
   function rankOf(total) {
     let i = 0;
@@ -99,6 +108,29 @@
     stats.pointsBackfilled = true;
     saveStats();
   }
+  // one-time: apply the stricter hint rules to games scored before them,
+  // and drop personal bests that came from hint-heavy games
+  function applyHintRule() {
+    const P = stats.points, heavy = new Set();
+    P.log = P.log.filter((e) => {
+      const pts = scoreGame({ diff: e.diff, time: e.time, mistakes: e.mistakes, hints: e.hints, daily: e.daily }).total;
+      P.total += pts - e.pts; e.pts = pts;
+      if (hintHeavy(e.hints)) heavy.add(e.at);
+      return pts > 0;
+    });
+    P.total = Math.max(0, P.total);
+    const bad = (r) => heavy.has(r.at) || hintHeavy(r.hints);
+    S.ORDER.forEach((d) => {
+      const rec = stats.byDiff[d];
+      if (rec.best == null) return;
+      const mine = stats.recent.filter((r) => r.diff === d && r.won && !r.daily && !r.practice);
+      if (!mine.some((r) => r.time === rec.best && bad(r))) return;
+      const ok = mine.filter((r) => !bad(r)).map((r) => r.time);
+      rec.best = ok.length ? Math.min(...ok) : null;
+    });
+    stats.hintRuleV2 = true;
+  }
+  if (!stats.hintRuleV2) { applyHintRule(); saveStats(); }
 
   let game = store.get('ss.game', null);
   const saveGame = () => (game ? store.set('ss.game', game) : store.del('ss.game'));
@@ -192,6 +224,7 @@
     document.querySelectorAll('.screen').forEach((s) => s.classList.toggle('active', s.id === 'screen-' + r));
     if (r === 'home') renderHome();
     if (r === 'game') { renderGame(); if (!game.paused) startTimer(); }
+    else setTimeout(offerRestart, 400);
     if (r === 'daily') renderDaily();
     if (r === 'stats') renderStats();
     if (r === 'settings') renderSettings();
@@ -376,6 +409,7 @@
       c.className = cls.join(' ');
       let html = '';
       if (v) html = `<span class="v">${v}</span>`;
+      else if (hv && hv.pm && hv.pm.has(i)) html = hv.pm.get(i);
       else if (g.notes[i]) {
         html = '<div class="notes">';
         for (let d = 1; d <= 9; d++) {
@@ -505,7 +539,7 @@
       return { title: 'Hint', body: 'Look at the highlighted cell. Which numbers are already in its row, column and box?' };
     }
     const title = last ? `${TECHS[last.tech].name} → ${TECHS[s.tech].name}` : TECHS[s.tech].name;
-    return { title, body: last ? `${preText(last)} ${singleText(s, true)}` : singleText(s) };
+    return { title, body: last ? `${elimText(last, 1)} ${elimText(last, 2)} ${singleText(s, true)}` : singleText(s) };
   }
   // cell index -> extra class for a step at a stage
   function stepMarks(s, stage) {
@@ -598,7 +632,8 @@
         body: "This spot needs a trick that isn't in the lessons yet. Here's a safe cell to fill in so you can keep going.", next: 'Fill it in' };
     }
     const t = stepTexts(h.step, h.stage);
-    return { marks: stepMarks(h.step, h.stage), title: t.title, body: t.body, next: h.stage === 1 ? 'Explain' : 'Fill it in' };
+    const pm = h.stage === 2 && h.step.pre.length ? elimMarks(correctValues(game), h.step, 2) : null;
+    return { marks: stepMarks(h.step, h.stage), pm, title: t.title, body: t.body, next: h.stage === 1 ? 'Explain' : 'Fill it in' };
   }
 
   function selectCell(i) {
@@ -638,18 +673,20 @@
       rec = stats.byDiff[g.diff];
       rec.won++; rec.total += g.elapsed;
       if (g.mistakes === 0) rec.perfect++;
-      if (rec.best == null || g.elapsed < rec.best) { pb = rec.won > 1 || rec.best != null; rec.best = g.elapsed; }
+      if (!hintHeavy(g.hints) && (rec.best == null || g.elapsed < rec.best)) { pb = rec.won > 1 || rec.best != null; rec.best = g.elapsed; }
       rec.streak++; rec.bestStreak = Math.max(rec.bestStreak, rec.streak);
     }
     const at = Date.now();
-    stats.recent.unshift({ diff: g.diff, daily: g.daily, practice: g.practice, won: true, time: g.elapsed, mistakes: g.mistakes, at });
+    stats.recent.unshift({ diff: g.diff, daily: g.daily, practice: g.practice, won: true, time: g.elapsed, mistakes: g.mistakes, hints: g.hints, at });
     stats.recent = stats.recent.slice(0, 50);
     let sc = null, entry = null, rankUp = null;
     if (!g.practice) {
       sc = scoreGame({ diff: g.diff, time: g.elapsed, mistakes: g.mistakes, hints: g.hints, daily: g.daily });
       const before = rankOf(stats.points.total);
-      entry = { at, pts: sc.total, diff: g.diff, time: g.elapsed, mistakes: g.mistakes, hints: g.hints, daily: g.daily || null };
-      addPoints(entry);
+      if (sc.total > 0) {
+        entry = { at, pts: sc.total, diff: g.diff, time: g.elapsed, mistakes: g.mistakes, hints: g.hints, daily: g.daily || null };
+        addPoints(entry);
+      }
       const after = rankOf(stats.points.total);
       if (after.idx > before.idx) rankUp = after.idx;
     }
@@ -662,8 +699,10 @@
         <div class="modal-icon"><svg><use href="#i-trophy"/></svg></div>
         <h3>${g.daily ? 'Daily challenge solved!' : g.practice ? 'Practice complete!' : 'Well done!'}</h3>
         ${pb ? '<div class="pb">New personal best!</div>' : ''}
-        ${sc ? `<div class="points-won"><strong>+${fmtNum(sc.total)}</strong><span>points</span></div>
-        <div class="pts-break">Base ${sc.base} · Speed +${sc.speed}${sc.mistakes ? ` · Mistakes −${sc.mistakes}` : ''}${sc.hints ? ` · Hints −${sc.hints}` : ''}${sc.mult > 1 ? ' · Daily ×1.5' : ''}</div>
+        ${sc && sc.noPoints ? `<div class="points-won none"><strong>0</strong><span>points</span></div>
+        <div class="pts-break">You used ${g.hints} hints, so hints solved most of this puzzle. Solve it yourself to earn points.</div>` : ''}
+        ${sc && !sc.noPoints ? `<div class="points-won"><strong>+${fmtNum(sc.total)}</strong><span>points</span></div>
+        <div class="pts-break">Base ${sc.base}${sc.speed ? ` · Speed +${sc.speed}` : g.hints ? ' · No speed bonus (hints used)' : ''}${sc.mistakes ? ` · Mistakes −${sc.mistakes}` : ''}${sc.hints ? ` · Hints −${sc.hints}` : ''}${sc.floor ? ' · Minimum 20%' : ''}${sc.mult > 1 ? ' · Daily ×1.5' : ''}</div>
         ${rankUp != null ? `<div class="rank-up" style="${rankVars(rankUp)}">${RANK_LOOK[rankUp].icon} Rank up! You're now <b>${RANKS[rankUp][1]}</b></div>` : ''}` : ''}
         <div class="win-stats">
           <div><span>Difficulty</span><strong>${label(g.diff)}</strong></div>
@@ -896,27 +935,155 @@
     },
     locked: {
       intro: 'Rule a number out before you can place it.',
-      body: ['Pointing: if inside a box a number can only go in cells that line up in one row (or one column), the number must sit in that row inside this box. So cross it off the rest of that row.',
-        'Claiming: the other way round. If in a row (or column) a number can only go in cells inside one box, cross it off the rest of that box.',
-        'Crossing numbers off often leaves a single option somewhere, which the easier tricks then solve.'],
-      tip: 'Use Notes to pencil in where a number can go inside a box. If the notes form a straight line, you have found one.',
+      body: ['Sometimes a number can only go in a few cells that sit in one straight line, or inside one box. That tells you where the number can’t go, so you can cross it off other cells.',
+        'There are two versions, pointing and claiming. Step through the pictures to see both.'],
+      tip: 'Turn on Notes and pencil in where one number can go inside a box. If the marks form a straight line, you have found one.',
       diff: 'hard',
     },
     nakedPair: {
       intro: 'Two cells, two numbers.',
-      body: ['If two cells in the same row, column or box can each only be the same two numbers, say 3 and 8, then one is the 3 and the other is the 8.',
-        'You don’t know which is which yet, but no other cell in that row, column or box can be 3 or 8. Cross them off everywhere else there.'],
+      body: ['Look for two cells in the same row, column or box whose pencil marks are exactly the same two numbers.',
+        'Those two cells will take those two numbers, so every other cell there can cross them off. Step through the pictures.'],
       tip: 'With Notes on, look for two cells that have exactly the same two pencil marks.',
       diff: 'expert',
     },
     hiddenPair: {
       intro: 'Two numbers that only fit in two cells.',
-      body: ['Look at where two numbers can go in a row, column or box. If 4 and 9 can only go in the same two cells, those cells must be the 4 and the 9.',
-        'So any other numbers pencilled into those two cells can be crossed off.'],
+      body: ['Pick two numbers and check where each can go in a row, column or box. If both fit in only the same two cells, those cells must hold those two numbers.',
+        'So any other pencil marks in those two cells can be crossed off. Step through the pictures.'],
       tip: 'Check the numbers still missing from a row, column or box and see where each one can still go.',
       diff: 'expert',
     },
   };
+  // ---------- picture walkthroughs for the Intermediate tricks ----------
+  // grid tokens: '7' = placed number, '.' = empty, '58' style strings in [] = pencil marks
+  const parseGrid = (rows) => rows.map((r) => r.match(/\[\d+\]|[\d.]/g)).flat()
+    .map((t) => (t[0] === '[' ? { pm: t.slice(1, -1).split('').map(Number) } : t === '.' ? {} : { v: +t }));
+  const box3 = (c0, rows = 3, cols = 9) => { const a = []; for (let r = 0; r < 3; r++) for (let c = c0; c < c0 + 3; c++) a.push(r * cols + c); return a; };
+  const rowOf = (r, cols = 9) => [...Array(cols).keys()].map((c) => r * cols + c);
+  const WALKS = {
+    locked: [
+      { cols: 9, grid: parseGrid(['[58][25]7[59]6[15]4[35][39]', '319......', '6[28]4......']), frames: [
+        { tag: 'Pointing', cap: 'Look at the left box. Where can a 5 go? Only in these two cells (see the small 5s).', hl: box3(0), ring: [0, 1], em: [5] },
+        { tag: 'Pointing', cap: 'Both cells are in the top row. So this box’s 5 must end up in the top row.', hl: rowOf(0), ring: [0, 1], em: [5] },
+        { tag: 'Pointing', cap: 'That 5 is then the top row’s 5 too. So no other cell in the top row can be a 5: cross it off.', hl: rowOf(0), ring: [0, 1], em: [5], x: { 3: [5], 5: [5], 7: [5] } },
+        { tag: 'Pointing', cap: 'Now this cell has only one option left. It must be 3.', hl: rowOf(0), em: [5], x: { 3: [5], 5: [5], 7: [5] }, put: { 7: 3 } },
+      ] },
+      { cols: 9, grid: parseGrid(['[58][25]7[19]6[39]4[13][39]', '3[15]9......', '6[28]4......']), frames: [
+        { tag: 'Claiming', cap: 'Now the other way round. Look at the top row. Where can a 5 go? Only in these two cells.', hl: rowOf(0), ring: [0, 1], em: [5] },
+        { tag: 'Claiming', cap: 'Both cells are inside the left box. So the left box’s 5 must be one of them.', hl: box3(0), ring: [0, 1], em: [5] },
+        { tag: 'Claiming', cap: 'So no other cell in the left box can be a 5: cross it off.', hl: box3(0), ring: [0, 1], em: [5], x: { 10: [5] } },
+        { tag: 'Claiming', cap: 'Now this cell has only one option left. It must be 1.', hl: box3(0), em: [5], x: { 10: [5] }, put: { 10: 1 } },
+      ] },
+    ],
+    nakedPair: [
+      { cols: 9, grid: parseGrid(['[38]1[38][358]2[37]4[689][69]']), frames: [
+        { cap: 'Look at the pencil marks in this row. These two cells can only be 3 or 8: exactly the same two numbers.', hl: rowOf(0), ring: [0, 2], em: [3, 8] },
+        { cap: 'One of them will be the 3 and the other the 8. We don’t know which way round yet, but between them they take this row’s 3 and 8.', hl: rowOf(0), ring: [0, 2], em: [3, 8] },
+        { cap: 'So no other cell in this row can be a 3 or an 8. Cross them off.', hl: rowOf(0), ring: [0, 2], em: [3, 8], x: { 3: [3, 8], 5: [3], 7: [8] } },
+        { cap: 'Now this cell can only be 5, and this one can only be 7.', hl: rowOf(0), em: [3, 8], x: { 3: [3, 8], 5: [3], 7: [8] }, put: { 3: 5, 5: 7 } },
+      ] },
+    ],
+    hiddenPair: [
+      { cols: 3, grid: parseGrid(['[469]2[36]', '1[37]8', '[479]5[37]']), frames: [
+        { cap: 'Where can the 4 go in this box? Only in these two cells.', hl: [0, 1, 2, 3, 4, 5, 6, 7, 8], ring: [0, 6], em: [4] },
+        { cap: 'And where can the 9 go? Exactly the same two cells.', hl: [0, 1, 2, 3, 4, 5, 6, 7, 8], ring: [0, 6], em: [9] },
+        { cap: 'Two numbers that fit in only two cells: those cells must be the 4 and the 9. So their other marks (6 and 7) can be crossed off.', hl: [0, 1, 2, 3, 4, 5, 6, 7, 8], ring: [0, 6], em: [4, 9], x: { 0: [6], 6: [7] } },
+        { cap: 'Now the 6 has only one place left in this box: here.', hl: [0, 1, 2, 3, 4, 5, 6, 7, 8], em: [6], x: { 0: [6], 6: [7] }, put: { 2: 6 } },
+      ] },
+    ],
+  };
+  const walkFrames = (t) => (WALKS[t] || []).flatMap((w) => w.frames.map((f) => ({ w, f })));
+  // pencil marks: digits shown, em = highlighted digits, x = crossed-out digits
+  function pmHTML(digits, em, x) {
+    let h = '<div class="notes pm">';
+    for (let d = 1; d <= 9; d++) {
+      const on = digits.includes(d);
+      const cls = on ? (x && x.includes(d) ? 'x' : em && em.includes(d) ? 'em' : '') : '';
+      h += `<span class="${cls}">${on ? d : ''}</span>`;
+    }
+    return h + '</div>';
+  }
+  function walkGrid(w, f) {
+    const cols = w.cols, rows = w.grid.length / cols;
+    let h = `<div class="walk-grid" style="--cols:${cols};grid-template-columns:repeat(${cols},1fr)">`;
+    w.grid.forEach((cell, i) => {
+      const r = Math.floor(i / cols), c = i % cols;
+      const cls = ['wcell'];
+      if (c % 3 === 2 && c < cols - 1) cls.push('br');
+      if (r % 3 === 2 && r < rows - 1) cls.push('bb');
+      if (f.hl && f.hl.includes(i)) cls.push('w-hl');
+      if (f.ring && f.ring.includes(i)) cls.push('w-ring');
+      if (f.x && f.x[i] && !(f.put && f.put[i]) && !(f.ring && f.ring.includes(i))) cls.push('w-x');
+      const put = f.put && f.put[i];
+      if (put) cls.push('w-put');
+      const inner = cell.v ? `<span class="v">${cell.v}</span>` : put ? `<span class="v">${put}</span>`
+        : cell.pm ? pmHTML(cell.pm, f.em, f.x && f.x[i]) : '';
+      h += `<div class="${cls.join(' ')}">${inner}</div>`;
+    });
+    return h + '</div>';
+  }
+  function walkHTML(t, n) {
+    const all = walkFrames(t);
+    if (!all.length) return '';
+    const k = Math.max(0, Math.min(n, all.length - 1)), { w, f } = all[k];
+    return `<div class="card walk">
+      <div class="walk-head"><strong>See how it works</strong><span class="muted">${f.tag ? f.tag + ' · ' : ''}Step ${k + 1} of ${all.length}</span></div>
+      ${walkGrid(w, f)}
+      <p class="walk-cap">${f.cap}</p>
+      <div class="walk-nav"><button class="btn btn-ghost" data-lact="wprev" ${k === 0 ? 'disabled' : ''}>Back</button>
+        <span class="walk-dots">${all.map((_, j) => `<i class="${j === k ? 'on' : ''}"></i>`).join('')}</span>
+        <button class="btn btn-ghost" data-lact="wnext" ${k === all.length - 1 ? 'disabled' : ''}>Next</button></div>
+    </div>`;
+  }
+  const PRIMER = `<div class="card primer"><strong>Before the Intermediate tricks: pencil marks</strong>
+    ${walkGrid({ cols: 3, grid: parseGrid(['[258]7[25]']) }, {})}
+    <span class="muted">The small numbers in a cell are pencil marks: the numbers that could still go there. In a game, turn on Notes to write them.
+    The next three tricks are all about crossing pencil marks off until a cell, or a number, has only one option left.</span></div>`;
+
+  // ---------- candidates for explaining an elimination step ----------
+  function applyElim(cand, e) {
+    if (e.tech === 'locked') e.removed.forEach((i) => (cand[i] &= ~(1 << (e.digit - 1))));
+    else if (e.tech === 'nakedPair') { const m = e.digits.reduce((a, d) => a | (1 << (d - 1)), 0); e.removed.forEach((i) => (cand[i] &= ~m)); }
+    else if (e.tech === 'hiddenPair') { const m = e.digits.reduce((a, d) => a | (1 << (d - 1)), 0); e.cells.forEach((i) => (cand[i] &= m)); }
+  }
+  const bitsOf = (m) => [1, 2, 3, 4, 5, 6, 7, 8, 9].filter((d) => m & (1 << (d - 1)));
+  // pencil marks to draw for the last elimination of a step. stage 1: just the marks; stage 2+: crossed-off marks too
+  function elimMarks(values, s, stage) {
+    const last = s.pre[s.pre.length - 1];
+    const cand = S.baseCandidates(values);
+    s.pre.slice(0, -1).forEach((e) => applyElim(cand, e));
+    const em = last.tech === 'locked' ? [last.digit] : last.digits;
+    const pm = new Map();
+    const show = new Set([...last.cells, ...last.removed]);
+    show.forEach((i) => {
+      if (values[i]) return;
+      const ds = bitsOf(cand[i]);
+      let x = [];
+      if (stage >= 2) {
+        if (last.tech === 'hiddenPair') x = ds.filter((d) => !last.digits.includes(d));
+        else if (!last.cells.includes(i)) x = ds.filter((d) => em.includes(d));
+      }
+      pm.set(i, pmHTML(ds, em, x));
+    });
+    return pm;
+  }
+  // step-by-step texts for an elimination (stage 1 = look, 2 = cross off)
+  function elimText(e, stage) {
+    const d = e.digit, a = e.digits && e.digits[0], b = e.digits && e.digits[1];
+    if (e.tech === 'locked' && e.kind === 'pointing') return stage === 1
+      ? `In ${uName(e.from)}, the ${d} can only go in the orange cells.`
+      : `They are all in ${uName(e.to)}, so the ${d} of ${uName(e.to)} is inside this box. Cross ${d} off the rest of ${uName(e.to)} (red).`;
+    if (e.tech === 'locked') return stage === 1
+      ? `In ${uName(e.from)}, the ${d} can only go in the orange cells.`
+      : `They are all inside ${uName(e.to)}, so that box’s ${d} is one of them. Cross ${d} off the rest of the box (red).`;
+    if (e.tech === 'nakedPair') return stage === 1
+      ? `In ${uName(e.unit)}, the two orange cells can only be ${a} or ${b}.`
+      : `One is the ${a} and the other the ${b}, so no other cell in ${uName(e.unit)} can be ${a} or ${b}. Cross them off (red).`;
+    return stage === 1
+      ? `In ${uName(e.unit)}, the ${a} and the ${b} can only go in the two orange cells.`
+      : `So those cells must be the ${a} and the ${b}. Cross off their other marks (red).`;
+  }
   let lessonId = null;
   let lessonSt = null; // { tech, idx, ex: {values, solution, step}, sel, msg, shown, solved }
 
@@ -963,16 +1130,25 @@
       for (let n = 0; n < 81; n++) {
         const st = S.nextStep(values);
         if (!st) break;
-        if (st.mainTech === tech) return (exCache[key] = { values: values.slice(), solution: gen.solution, step: st });
+        if (st.mainTech === tech && clearExample(st)) return (exCache[key] = { values: values.slice(), solution: gen.solution, step: st });
         values[st.cell] = st.digit;
       }
     }
     return null;
   }
 
+  // an Intermediate example should need exactly one cross-off, and that cross-off must lead to the answer
+  function clearExample(st) {
+    if (!st.pre.length) return true;
+    if (st.pre.length !== 1) return false;
+    const e = st.pre[0], touched = new Set([...e.removed, ...e.cells]);
+    if (st.tech === 'nakedSingle') return e.removed.includes(st.cell);
+    if (st.tech === 'hiddenSingle') return S.unitInfo(st.unit).cells.some((i) => i !== st.cell && e.removed.includes(i) && !e.cells.includes(i)) || (e.tech === 'hiddenPair' && S.unitInfo(st.unit).cells.some((i) => touched.has(i)));
+    return false;
+  }
   function openLesson(tech) { lessonId = tech; lessonSt = null; if (route === 'learn') renderLearn(); else go('learn'); }
 
-  function miniBoard(values, marks, sel, extra) {
+  function miniBoard(values, marks, sel, extra, pm) {
     let h = '<div class="board lesson-board" id="lessonBoard">';
     for (let i = 0; i < 81; i++) {
       const v = values[i] || (extra && extra.cell === i ? extra.digit : 0);
@@ -981,7 +1157,7 @@
       const mk = marks && marks.get(i); if (mk) cls.push(mk);
       if (i === sel && !mk) cls.push('selected');
       if (i === sel && mk) cls.push('lsel');
-      h += `<div class="${cls.join(' ')}" data-li="${i}">${v ? `<span class="v">${v}</span>` : ''}</div>`;
+      h += `<div class="${cls.join(' ')}" data-li="${i}">${v ? `<span class="v">${v}</span>` : pm && pm.has(i) ? pm.get(i) : ''}</div>`;
     }
     return h + '</div>';
   }
@@ -995,8 +1171,9 @@
         <span class="muted">These are the moves good players use. Start at the top: each one builds on the last. In any game, the Hint button now explains the trick behind the next move.</span></div>` +
         S.TECH_ORDER.map((t, n) => {
           const L = learn[t] || {};
+          const primer = t === S.TECH_ORDER.find((x) => TECHS[x].level === 'Intermediate') ? PRIMER : '';
           const done = L.tried || L.practised;
-          return `<button class="lesson-card" data-lesson="${t}">
+          return `${primer}<button class="lesson-card" data-lesson="${t}">
             <span class="lesson-num ${done ? 'done' : ''}">${done ? '✓' : n + 1}</span>
             <span class="lesson-text"><strong>${TECHS[t].name}</strong><small>${LESSONS[t].intro}</small></span>
             <span class="lesson-meta"><em class="lvl">${TECHS[t].level}</em>${L.practised ? `<small>Practised ×${L.practised}</small>` : ''}</span>
@@ -1006,7 +1183,7 @@
     }
     const t = lessonId, L = LESSONS[t];
     $('learnTitle').textContent = TECHS[t].name;
-    if (!lessonSt || lessonSt.tech !== t) lessonSt = { tech: t, idx: 0, ex: null, sel: -1, msg: '', shown: false, solved: false };
+    if (!lessonSt || lessonSt.tech !== t) lessonSt = { tech: t, idx: 0, ex: null, sel: -1, msg: '', shown: false, solved: false, step: 1, walk: 0 };
     const ls = lessonSt;
     if (!ls.ex) ls.ex = findExample(t, ls.idx);
     let tryHTML = '<p class="muted">Couldn’t build an example right now.</p>';
@@ -1014,15 +1191,33 @@
       const st = ls.ex.step;
       const stage = ls.shown ? 2 : 1;
       const texts = stepTexts(st, stage);
-      const marks = stepMarks(st, stage);
+      let marks = stepMarks(st, stage), pm = null, guide = ls.shown ? `<b>${texts.title}.</b> ${texts.body}` : texts.body, head = 'Find the cell this trick solves, then tap its number.';
+      if (st.pre.length) {
+        // Intermediate: walk through it one step at a time, with pencil marks on the board
+        const e = st.pre[0], k = ls.shown ? 3 : ls.step;
+        head = k < 3 && !ls.shown ? 'Follow the steps, then find the answer.' : '';
+        marks = new Map();
+        S.unitInfo(e.from != null ? e.from : e.unit).cells.forEach((i) => marks.set(i, 'hint-unit'));
+        if (k >= 2 && e.to != null) S.unitInfo(e.to).cells.forEach((i) => marks.set(i, 'hint-unit'));
+        if (k >= 3) (st.tech === 'nakedSingle' ? [st.cell] : S.unitInfo(st.unit).cells).forEach((i) => { if (!marks.has(i)) marks.set(i, 'hint-unit'); });
+        e.cells.forEach((i) => marks.set(i, 'hint-block'));
+        if (k >= 2) e.removed.forEach((i) => { if (!e.cells.includes(i)) marks.set(i, 'hint-elim'); });
+        if (ls.shown) marks.set(st.cell, 'hint-target');
+        pm = elimMarks(ls.ex.values, st, k >= 2 ? 2 : 1);
+        const find = st.tech === 'nakedSingle' ? 'Now one of the red cells has only one number left. Tap it, then tap that number.'
+          : `Now one number has only one place left in ${uName(st.unit)}. Tap that cell, then tap the number.`;
+        const lines = [elimText(e, 1), elimText(e, 2), find];
+        guide = ls.shown ? `<b>${texts.title}.</b> ${texts.body}`
+          : lines.slice(0, k).map((l, j) => `<span class="tstep ${j === k - 1 ? 'now' : ''}"><b>${j + 1}</b>${l}</span>`).join('');
+      }
       tryHTML = `
-        <div class="try-head"><strong>Try it</strong><span class="muted">${ls.shown ? '' : 'Find the cell this trick solves, then tap its number.'}</span></div>
-        <div class="try-guide ${ls.shown ? 'explain' : ''}">${ls.shown ? `<b>${texts.title}.</b> ${texts.body}` : texts.body}</div>
-        ${miniBoard(ls.ex.values, marks, ls.sel, ls.shown ? { cell: st.cell, digit: st.digit } : null)}
+        <div class="try-head"><strong>Try it</strong><span class="muted">${ls.shown ? '' : head}</span></div>
+        <div class="try-guide ${ls.shown ? 'explain' : ''}">${guide}</div>
+        ${miniBoard(ls.ex.values, marks, ls.sel, ls.shown ? { cell: st.cell, digit: st.digit } : null, pm)}
         <div class="lesson-pad">${[1, 2, 3, 4, 5, 6, 7, 8, 9].map((d) => `<button data-ld="${d}">${d}</button>`).join('')}</div>
         <div class="try-msg ${ls.solved ? 'ok' : ''}">${ls.msg || '&nbsp;'}</div>
         <div class="try-actions">
-          <button class="btn btn-ghost" data-lact="show">${ls.shown ? '' : 'Show me'}</button>
+          ${st.pre.length && !ls.shown && ls.step < 3 ? '<button class="btn btn-primary" data-lact="tnext">Next step</button>' : `<button class="btn btn-ghost" data-lact="show">${ls.shown ? '' : 'Show me'}</button>`}
           <button class="btn btn-ghost" data-lact="next">Another example</button>
         </div>`;
     }
@@ -1033,6 +1228,7 @@
         ${L.body.map((p) => `<p>${p}</p>`).join('')}
         <p class="tip"><b>Tip:</b> ${L.tip}</p>
       </div>
+      ${walkHTML(t, ls.walk)}
       <div class="card">${tryHTML}</div>
       <button class="btn btn-primary" data-lact="practise">Practise with a full puzzle</button>`;
     const showBtn = body.querySelector('[data-lact="show"]');
@@ -1064,7 +1260,12 @@
     const act = e.target.closest('[data-lact]');
     if (!act) return;
     if (act.dataset.lact === 'show' && ls) { ls.shown = true; ls.sel = ls.ex ? ls.ex.step.cell : -1; ls.msg = ''; renderLearn(); }
-    else if (act.dataset.lact === 'next' && ls) { Object.assign(ls, { idx: ls.idx + 1, ex: null, sel: -1, msg: '', shown: false, solved: false }); renderLearn(); }
+    else if (act.dataset.lact === 'next' && ls) { Object.assign(ls, { idx: ls.idx + 1, ex: null, sel: -1, msg: '', shown: false, solved: false, step: 1 }); renderLearn(); }
+    else if (act.dataset.lact === 'tnext' && ls) { ls.step = Math.min(3, ls.step + 1); renderLearn(); }
+    else if ((act.dataset.lact === 'wnext' || act.dataset.lact === 'wprev') && ls) {
+      ls.walk = Math.max(0, Math.min(walkFrames(ls.tech).length - 1, ls.walk + (act.dataset.lact === 'wnext' ? 1 : -1)));
+      const y = $('learnBody').scrollTop; renderLearn(); $('learnBody').scrollTop = y;
+    }
     else if (act.dataset.lact === 'practise') startPractice(lessonId);
   });
   $('learnBack').addEventListener('click', () => { lessonId = null; lessonSt = null; renderLearn(); });
@@ -1172,7 +1373,8 @@
       }).join('') : '<div class="stat-row muted">Solve a puzzle to get on the board!</div>'}</div>
       <div class="stat-group"><h4>How points work</h4><div class="how">
         Each level has base points and a target time (Easy 100 / 5 min up to Extreme 1,200 / 35 min).
-        Beat the target to earn a speed bonus of up to double. Each mistake or hint costs 10% of the base.
+        Beat the target to earn a speed bonus of up to double, but only without hints. Each mistake or hint costs 10% of the base,
+        and 10 or more hints means no points and no personal best.
         Daily challenges are worth ×1.5. Practice games don't score.</div></div>`;
   }
   function renderStats() {
@@ -1266,6 +1468,10 @@
       });
       html += '</div>';
     });
+    html += `<div class="section-title">App</div><div class="set-group">
+      <div class="set-row"><span class="lbl">Version<small id="updState">${updMsg}</small></span><strong>${VERSION}</strong></div>
+      <button class="set-row btn-row" id="btnUpdate">Check for updates</button>
+    </div>`;
     html += `<div class="section-title">Your data</div><div class="set-group">
       <button class="set-row btn-row" id="btnExport">Export stats &amp; progress</button>
       <label class="set-row btn-row" id="btnImport" for="importFile">Import from file</label>
@@ -1322,7 +1528,8 @@
     if (tp) { settings.theme = tp.dataset.themePick; saveSettings(); applyAppearance(); renderSettings(); return; }
     const sw = e.target.closest('.swatch[data-accent]');
     if (sw) { settings.accent = sw.dataset.accent; saveSettings(); applyAppearance(); renderSettings(); return; }
-    if (e.target.closest('#btnExport')) exportData();
+    if (e.target.closest('#btnUpdate')) checkForUpdates();
+    else if (e.target.closest('#btnExport')) exportData();
     else if (e.target.closest('#btnResetAll')) showModal(`<h3>Reset all statistics?</h3><p>Every level and all daily challenge results will be cleared.</p>
       <button class="btn btn-danger" data-act="yes">Reset everything</button><button class="btn btn-ghost" data-act="no">Cancel</button>`, {
       yes: () => { stats = defaultStats(); saveStats(); hideModal(); toast('All statistics reset'); }, no: hideModal });
@@ -1369,10 +1576,11 @@
     Object.entries(inc.daily).forEach(([k, v]) => { if (!stats.daily[k] || v.time < stats.daily[k].time) stats.daily[k] = v; });
     const seen = new Set(stats.recent.map((r) => r.at + ':' + r.time));
     stats.recent = stats.recent.concat(inc.recent.filter((r) => !seen.has(r.at + ':' + r.time))).sort((x, y) => y.at - x.at).slice(0, 50);
-    const have = new Set(stats.points.log.map((e) => e.at + ':' + e.pts));
-    inc.points.log.forEach((e) => { if (!have.has(e.at + ':' + e.pts)) { stats.points.total += e.pts; stats.points.log.push(e); } });
+    const have = new Set(stats.points.log.map((e) => e.at));
+    inc.points.log.forEach((e) => { if (!have.has(e.at)) { stats.points.total += e.pts; stats.points.log.push(e); } });
     stats.points.log.sort((x, y) => y.at - x.at); stats.points.log = stats.points.log.slice(0, 500);
     stats.pointsBackfilled = true;
+    applyHintRule(); // backups made before the hint rule still carry old scores
     saveStats();
   }
 
@@ -1422,6 +1630,50 @@
   document.addEventListener('gesturestart', (e) => e.preventDefault());
   // (double-tap zoom is disabled with CSS touch-action, which doesn't swallow quick taps)
 
+  // ---------- updates ----------
+  // sw.js skips waiting and claims open pages, so once a new worker is active a reload runs the new version
+  let updateReady = false, updateOffered = false, newVersion = '', updMsg = '';
+  function setUpd(msg) { updMsg = msg; const el = $('updState'); if (el) el.textContent = msg; }
+  function watchWorker(w) {
+    if (!w) return;
+    setUpd('Downloading update…');
+    const done = () => {
+      if (w.state !== 'activated') return;
+      updateReady = true; setUpd('Update downloaded');
+      fetch('js/app.js', { cache: 'no-store' }).then((r) => r.text())
+        .then((t) => { const m = t.match(/VERSION = '([\d.]+)'/); newVersion = m ? m[1] : ''; })
+        .catch(() => {}).then(offerRestart);
+    };
+    w.addEventListener('statechange', done); done();
+  }
+  function offerRestart() {
+    if (!updateReady || updateOffered) return;
+    if (route === 'game' && inProgress()) return; // wait until the game is left or finished
+    if (!$('modal').classList.contains('hidden')) { setTimeout(offerRestart, 1500); return; }
+    updateOffered = true;
+    showModal(`<div class="modal-icon"><svg><use href="#i-check"/></svg></div>
+      <h3>Update ready</h3><p>${newVersion ? `Version ${newVersion}` : 'A new version'} has been downloaded. Restart the app to start using it. Your games and stats are kept.</p>
+      <button class="btn btn-primary" data-act="restart">Restart now</button>
+      <button class="btn btn-ghost" data-act="later">Later</button>`, {
+      restart: () => location.reload(),
+      later: hideModal,
+    });
+  }
+  function checkForUpdates() {
+    if (updateReady) { updateOffered = false; offerRestart(); return; }
+    if (!('serviceWorker' in navigator)) { setUpd('Updates aren’t supported here'); return; }
+    if (!navigator.onLine) { setUpd('Can’t check: no internet connection'); return; }
+    setUpd('Checking…');
+    navigator.serviceWorker.getRegistration().then((reg) => {
+      if (!reg) { setUpd('Can’t check right now, try again later'); return; }
+      return reg.update().then(() => {
+        const w = reg.installing || reg.waiting;
+        if (w) { updateOffered = false; watchWorker(w); }
+        else setUpd('You’re up to date ✓');
+      });
+    }).catch(() => setUpd('Can’t check: no internet connection'));
+  }
+
   // ---------- boot ----------
   if (game) {
     if (!Array.isArray(game.values) || game.values.length !== 81) game = null;
@@ -1432,13 +1684,12 @@
 
   if ('serviceWorker' in navigator && location.protocol !== 'file:') {
     window.addEventListener('load', () => {
+      const hadController = !!navigator.serviceWorker.controller;
       navigator.serviceWorker.register('sw.js', { updateViaCache: 'none' }).then((reg) => {
-        reg.addEventListener('updatefound', () => {
-          const nw = reg.installing;
-          nw && nw.addEventListener('statechange', () => {
-            if (nw.state === 'installed' && navigator.serviceWorker.controller) toast('Update ready – reopen the app to use it');
-          });
-        });
+        if (hadController && (reg.installing || reg.waiting)) watchWorker(reg.installing || reg.waiting);
+        reg.addEventListener('updatefound', () => { if (hadController) watchWorker(reg.installing); });
+        // look for a new version whenever the app comes back to the front
+        document.addEventListener('visibilitychange', () => { if (!document.hidden && navigator.onLine) reg.update().catch(() => {}); });
       }).catch(() => {});
     });
   }
